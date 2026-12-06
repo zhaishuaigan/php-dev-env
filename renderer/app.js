@@ -213,7 +213,7 @@ async function init() {
 function updateSetupPreview() {
   const dir = $('#setup-dir').value.trim();
   $('#setup-preview').textContent = dir
-    ? `将创建 config / sites / nginx/vhost / mysql / php / redis 子目录：${dir}`
+    ? `将创建 config / sites / www / nginx/vhost / mysql / php / redis 子目录：${dir}`
     : '目录结构将在确认后自动创建';
 }
 
@@ -280,7 +280,9 @@ function bindGlobalEvents() {
       const result = await call('app:setup', { rootDir });
       state.bootstrap = { ...state.bootstrap, initialized: true, rootDir: result.rootDir };
       await enterApp();
-      toast('初始化完成，已创建所需目录', 'info');
+      toast(result.defaultSite
+        ? '初始化完成，已创建 localhost:80 PHP 探针站点'
+        : '初始化完成，已创建所需目录', 'info');
     } catch (error) {
       toast(error.message, 'error');
     }
@@ -415,13 +417,11 @@ function renderServiceToggles() {
     if (!toggle || !item) return;
     const running = Boolean(item.running);
     toggle.setAttribute('aria-checked', String(running));
-    toggle.disabled = key === 'php';
+    toggle.disabled = false;
     const action = running ? '停止' : '启动';
-    toggle.setAttribute('aria-label', key === 'php' ? 'PHP 随软件内置，无需启停' : `${action} ${item.name || key}`);
-    toggle.title = key === 'php'
-      ? `PHP ${item.version || ''} 随软件内置，无需启停`
-      : `${item.name || key} ${running ? '运行中，点击停止' : '未运行，点击启动'}`;
-    if (label) label.textContent = key === 'php' ? '内置' : (running ? '运行中' : '未运行');
+    toggle.setAttribute('aria-label', `${action} ${item.name || key}`);
+    toggle.title = `${item.name || key} ${running ? '运行中，点击停止' : '未运行，点击启动'}`;
+    if (label) label.textContent = running ? '运行中' : '未运行';
   });
 }
 

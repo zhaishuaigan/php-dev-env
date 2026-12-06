@@ -54,6 +54,7 @@ function runtimeInfo() {
         id: 'php-8.3',
         name: 'PHP 8.3.37（内置）',
         phpPath: bundledExecutable('php', ['php', '8.3', 'php.exe']),
+        phpCgiPath: bundledExecutable('php-cgi', ['php', '8.3', 'php-cgi.exe']),
         iniPathTemplate: 'php-8.3.ini',
         version: '8.3.37'
       },
@@ -61,6 +62,7 @@ function runtimeInfo() {
         id: 'php-8.4',
         name: 'PHP 8.4.28（内置）',
         phpPath: bundledExecutable('php', ['php', '8.4', 'php.exe']),
+        phpCgiPath: bundledExecutable('php-cgi', ['php', '8.4', 'php-cgi.exe']),
         iniPathTemplate: 'php-8.4.ini',
         version: '8.4.28'
       }
@@ -240,6 +242,7 @@ function ensureStructure(rootDir) {
     rootDir,
     path.join(rootDir, 'config'),
     path.join(rootDir, 'sites'),
+    path.join(rootDir, 'www'),
     path.join(rootDir, 'mysql', 'exports'),
     path.join(rootDir, 'mysql', 'imports'),
     path.join(rootDir, 'mysql', 'data'),
@@ -247,6 +250,7 @@ function ensureStructure(rootDir) {
     path.join(rootDir, 'php', 'temp'),
     path.join(rootDir, 'redis', 'data'),
     path.join(rootDir, 'nginx', 'vhost'),
+    path.join(rootDir, 'nginx', 'logs'),
     path.join(rootDir, 'nginx', 'temp', 'client_body'),
     path.join(rootDir, 'nginx', 'temp', 'proxy'),
     path.join(rootDir, 'nginx', 'temp', 'fastcgi'),

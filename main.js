@@ -71,9 +71,16 @@ function createWindow() {
 
 app.whenReady().then(() => {
   createWindow();
-  // 已有配置时立即拉起服务，不必等渲染进程完成首屏渲染。
+  // 已有配置时补齐默认探针站点（幂等），并立即拉起服务，不必等渲染进程完成首屏渲染。
   const setup = readSetup();
-  if (setup) services.autoStartAll(setup.rootDir).catch(() => {});
+  if (setup) {
+    try {
+      services.ensureDefaultSite(setup.rootDir);
+    } catch (error) {
+      console.warn('[default-site]', error.message);
+    }
+    services.autoStartAll(setup.rootDir).catch(() => {});
+  }
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -146,8 +153,9 @@ ipcMain.handle('app:setup', async (event, payload = {}) => {
   if (!rootDir || rootDir === path.parse(rootDir).root) throw new Error('请选择有效的目录');
   configStore.ensureStructure(rootDir);
   configStore.readConfig(rootDir);
+  const defaultSite = services.ensureDefaultSite(rootDir);
   writeSetup(rootDir);
-  return { rootDir, config: configStore.readConfig(rootDir) };
+  return { rootDir, config: configStore.readConfig(rootDir), defaultSite: defaultSite.site };
 });
 
 ipcMain.handle('app:resetSetup', async () => {

@@ -6,8 +6,8 @@
 
 - **单文件分发**：`dist/PHP集成开发环境.exe`，内置运行时约 494 MB，首次解压一次，后续复用缓存秒开。
 - **首启向导**：选择数据目录，自动生成 `nginx.conf`、`redis.conf`、`my.ini` 与 PHP ini。
-- **服务管理**：总览页卡片开关控制 Nginx / MySQL / Redis 启停；打开软件自动启动所有服务。
-- **网站管理**：新增 / 编辑站点并自动生成 Nginx vhost，支持静态站、SPA、Laravel、ThinkPHP、WordPress、反向代理。
+- **服务管理**：总览页卡片开关控制 PHP-CGI / Nginx / MySQL / Redis 启停；打开软件自动启动所有服务。
+- **网站管理**：新增 / 编辑站点并自动生成 Nginx vhost，支持 PHP 通用、静态站、SPA、Laravel、ThinkPHP、WordPress、反向代理；初始化数据目录后自动创建 `localhost:80` 的 PHP 探针站点。
 - **MySQL 管理**：数据库与表浏览、描述、SQL 执行、导入导出。
 - **PHP 管理**：内置 8.3 / 8.4 双版本切换、CLI 终端、php.ini 编辑。
 - **Redis 管理**：键扫描、查看、统计、增删改。
@@ -56,8 +56,10 @@ npm install
 | `runtime/mysql/bin/mysqldump.exe` | 导出工具 |
 | `runtime/mysql/bin/mysqladmin.exe` | 关闭服务用 |
 | `runtime/php/8.3/php.exe` | PHP 8.3 CLI |
+| `runtime/php/8.3/php-cgi.exe` | PHP 8.3 FastCGI，站点解析 PHP 用 |
 | `runtime/php/8.3/php.ini-development` | 生成用户 ini 的模板 |
 | `runtime/php/8.4/php.exe` | PHP 8.4 CLI |
+| `runtime/php/8.4/php-cgi.exe` | PHP 8.4 FastCGI，站点解析 PHP 用 |
 | `runtime/php/8.4/php.ini-development` | 生成用户 ini 的模板 |
 | `runtime/redis/redis-server.exe` | Redis 服务端 |
 | `runtime/redis/redis-cli.exe` | Redis 客户端，同时用于服务探测与关闭 |
@@ -79,7 +81,7 @@ runtime/
 ├── nginx/          # nginx.exe、conf/mime.types 等
 ├── mysql/          # bin/ 下为 mysql、mysqld、mysqldump、mysqladmin
 ├── php/
-│   ├── 8.3/        # php.exe、php.ini-development、ext/
+│   ├── 8.3/        # php.exe、php-cgi.exe、php.ini-development、ext/
 │   └── 8.4/
 └── redis/          # redis-server.exe、redis-cli.exe、msys-*.dll
 ```
@@ -94,7 +96,7 @@ npm start         # 启动应用
 npm run dev       # 启动并打开 DevTools
 ```
 
-首次运行会显示初始化向导，选择数据目录（默认 `<程序目录>/data`）后进入主界面；此时会自动启动三个服务。MySQL 首次启动需初始化数据目录，可能耗时几十秒。
+首次运行会显示初始化向导，选择数据目录（默认 `<程序目录>/data`）后进入主界面；此时会自动创建 `localhost:80` 的 PHP 探针站点，并启动 PHP-CGI / Nginx / MySQL / Redis 四个服务。浏览器访问 `http://localhost/` 可查看探针，`http://localhost/?info=1` 查看完整 `phpinfo()`。MySQL 首次启动需初始化数据目录，可能耗时几十秒。
 
 ## 打包单文件
 
@@ -157,11 +159,19 @@ npm run build:win
 `main/services.js` 的 `autoStartAll(rootDir)` 在进程内只执行一次：
 
 1. 读取 `autoStartServices` 配置（默认 `true`）。
-2. 依次探测 `nginx → mysql → redis`，已运行的跳过。
+2. 依次探测 `php → nginx → mysql → redis`（PHP 指 FastCGI 9000），已运行的跳过。
 3. `startService()` 以隐藏窗口方式后台启动，写入 `logs/<name>.pid`。
 4. 启动后 500 ms 校验进程存活，防止端口占用时误报成功。
 
 主进程在 `app.whenReady()` 且已有配置时立即触发；渲染层在 `enterApp()` 末尾也会调用并提示结果，两条路径共用同一个 Promise，不会重复启动。
+
+### 默认探针站点
+
+`main/services.js` 的 `ensureDefaultSite(rootDir)` 在数据目录初始化完成后调用，也会在已有配置启动时补做一次（幂等）：
+
+- 首次创建 `<数据目录>/www/localhost/index.php`，并注册 `localhost:80` 的 PHP 通用站点，vhost 走 `127.0.0.1:9000`。
+- 标记文件 `<数据目录>/config/default-site.json` 记录已初始化；用户后续删除站点不会在下次启动又自动重建。
+- 若数据目录里已有 `localhost:80` 站点，则不覆盖用户配置，只写入标记文件。
 
 ### 增加一种内置服务
 
@@ -192,7 +202,7 @@ npm run build:win
 | `mysql.port` / `redis.port` | 客户端连接端口，改端口时也需改对应 conf |
 | `php.activeVersionId` | 当前 PHP 版本 |
 
-数据目录会自动生成以下子目录：`config/`、`sites/`、`nginx/vhost`、`nginx/temp/*`、`mysql/data`、`mysql/exports`、`mysql/imports`、`php/bin`、`php/temp`、`redis/data`、`logs/`。
+数据目录会自动生成以下子目录：`config/`、`sites/`、`www/`、`nginx/vhost`、`nginx/logs`、`nginx/temp/*`、`mysql/data`、`mysql/exports`、`mysql/imports`、`php/bin`、`php/temp`、`redis/data`、`logs/`。
 
 ## Git 约定
 
@@ -208,7 +218,7 @@ sh build/install-git-hooks.sh
 
 **MySQL 首次启动很慢**：首次会执行 `mysqld --initialize-insecure` 初始化数据目录，属正常现象；日志在 `<数据目录>/logs/mysql-error.log`。
 
-**端口被占用**：默认使用 80（站点 vhost）、3306、6379，另 PHP fastcgi 默认走 127.0.0.1:9000。自动启动会检测进程是否存活，启动后立即退出会在总览提示失败。
+**端口被占用**：默认使用 80（站点 vhost）、3306、6379，另 PHP-CGI FastCGI 固定走 127.0.0.1:9000。自动启动会检测进程是否存活，启动后立即退出会在总览提示失败；探针页面 502 通常是 PHP-CGI 未运行。
 
 **改了代码但 EXE 没变化**：需要重新执行 `npm run build:win`。便携版缓存按内容哈希失效，重新构建后首次启动会重新解压一次。
 

@@ -323,6 +323,7 @@ async function redisSet(rootDir, key, type, value, field, patch) {
 
 const FRAMEWORKS = {
   static: { label: '静态网站', description: 'HTML / CSS / JS 纯静态站点' },
+  php: { label: 'PHP 通用', description: 'PHP 站点，入口 index.php（FastCGI 9000）' },
   spa: { label: 'Vue / React SPA', description: '前端单页应用，刷新回退 index.html' },
   laravel: { label: 'Laravel', description: 'PHP Laravel，入口 public/index.php' },
   thinkphp: { label: 'ThinkPHP', description: 'PHP ThinkPHP，入口 public/index.php' },
@@ -335,11 +336,12 @@ function toUnixPath(value) {
 }
 
 function phpLocation() {
+  const fastcgiParams = path.join(configStore.runtimeInfo().nginx.root, 'conf', 'fastcgi_params');
   return `
     location ~ \\.php$ {
         fastcgi_pass 127.0.0.1:9000;
         fastcgi_index index.php;
-        include fastcgi_params;
+        include "${toUnixPath(fastcgiParams)}";
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
     }`;
 }
@@ -350,7 +352,9 @@ function generateVhost(site) {
   const port = site.port || 80;
   let body = '';
 
-  if (site.framework === 'spa') {
+  if (site.framework === 'php') {
+    body = `    location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }${phpLocation()}`;
+  } else if (site.framework === 'spa') {
     body = `    location / {\n        try_files $uri $uri/ /index.html;\n    }`;
   } else if (site.framework === 'laravel' || site.framework === 'thinkphp') {
     body = `    location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }${phpLocation()}`;
@@ -370,7 +374,7 @@ server {
     listen ${port};
     server_name ${domain};
     root "${docRoot}";
-    index index.html index.htm index.php;
+    index ${site.framework === 'php' ? 'index.php index.html index.htm' : 'index.html index.htm index.php'};
 
 ${body}
 }
@@ -462,6 +466,139 @@ function deleteSite(rootDir, id) {
   removeSiteVhost(rootDir, config, site);
   configStore.writeSites(rootDir, sites.filter((item) => item.id !== id));
   return { id };
+}
+
+/* ------------------------------ 初始化默认探针站点 ------------------------------ */
+
+const DEFAULT_PROBE_SITE_ID = 'site_localhost_probe';
+const DEFAULT_PROBE_MARKER = 'default-site.json';
+
+function defaultSiteMarker(rootDir) {
+  return path.join(rootDir, 'config', DEFAULT_PROBE_MARKER);
+}
+
+function phpProbePage() {
+  return `<?php
+$checks = [
+    'PHP 版本' => PHP_VERSION,
+    '运行方式' => PHP_SAPI,
+    '主线程时区' => date_default_timezone_get(),
+    '服务器时间' => date('Y-m-d H:i:s'),
+    '内存限制' => ini_get('memory_limit'),
+    '上传大小限制' => ini_get('upload_max_filesize'),
+    'POST 大小限制' => ini_get('post_max_size'),
+    '最长执行时间' => ini_get('max_execution_time') . ' 秒',
+    '当前主机' => isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : '-',
+    '服务器软件' => isset($_SERVER['SERVER_SOFTWARE']) ? $_SERVER['SERVER_SOFTWARE'] : '-'
+];
+$extensions = ['mysqli', 'pdo_mysql', 'mbstring', 'curl', 'openssl', 'intl', 'redis', 'gd'];
+?>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PHP 环境探针</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(135deg, #0f172a, #1e293b); color: #e2e8f0;
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif; padding: 32px 16px; }
+  .panel { width: min(760px, 100%); background: rgba(15, 23, 42, .72); border: 1px solid rgba(148, 163, 184, .25);
+    border-radius: 18px; padding: 32px; box-shadow: 0 24px 60px rgba(0, 0, 0, .35); }
+  .badge { display: inline-block; padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 700;
+    letter-spacing: .08em; color: #7dd3fc; background: rgba(56, 189, 248, .14); border: 1px solid rgba(56, 189, 248, .35); }
+  h1 { margin: 16px 0 6px; font-size: 30px; }
+  .sub { margin: 0 0 26px; color: #94a3b8; font-size: 14px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  .item { padding: 14px 16px; border-radius: 12px; background: rgba(30, 41, 59, .75);
+    border: 1px solid rgba(148, 163, 184, .16); }
+  .item span { display: block; color: #94a3b8; font-size: 12px; margin-bottom: 6px; }
+  .item strong { font-size: 15px; color: #f8fafc; word-break: break-all; }
+  h2 { margin: 28px 0 12px; font-size: 16px; color: #cbd5e1; }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { padding: 6px 11px; border-radius: 999px; font-size: 12px; }
+  .pill.ok { color: #86efac; background: rgba(34, 197, 94, .14); border: 1px solid rgba(34, 197, 94, .35); }
+  .pill.off { color: #fca5a5; background: rgba(239, 68, 68, .12); border: 1px solid rgba(239, 68, 68, .3); }
+  .foot { margin: 26px 0 0; color: #94a3b8; font-size: 13px; }
+  .foot a { color: #7dd3fc; text-decoration: none; }
+  .foot a:hover { text-decoration: underline; }
+  .phpinfo { margin-top: 24px; padding: 16px; border-radius: 12px; background: #fff; color: #111; }
+</style>
+</head>
+<body>
+  <main class="panel">
+    <span class="badge">PHP INTEGRATED ENVIRONMENT</span>
+    <h1>PHP 环境探针</h1>
+    <p class="sub">数据目录初始化时自动创建 · 访问 http://localhost/ 即可查看当前运行环境</p>
+    <div class="grid">
+      <?php foreach ($checks as $label => $value): ?>
+      <div class="item"><span><?php echo htmlspecialchars($label, ENT_QUOTES, 'UTF-8'); ?></span><strong><?php echo htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8'); ?></strong></div>
+      <?php endforeach; ?>
+    </div>
+    <h2>常用扩展</h2>
+    <div class="pills">
+      <?php foreach ($extensions as $extension): $loaded = extension_loaded($extension); ?>
+      <span class="pill <?php echo $loaded ? 'ok' : 'off'; ?>"><?php echo $extension; ?> · <?php echo $loaded ? '已启用' : '未启用'; ?></span>
+      <?php endforeach; ?>
+    </div>
+    <p class="foot"><a href="?info=1">查看完整 phpinfo()</a> · 此页面由 PHP集成开发环境 自动生成</p>
+  </main>
+  <?php if (isset($_GET['info'])): ?>
+  <section class="phpinfo"><?php phpinfo(); ?></section>
+  <?php endif; ?>
+</body>
+</html>
+`;
+}
+
+function samePath(left, right) {
+  return path.resolve(String(left || '')).toLowerCase() === path.resolve(String(right || '')).toLowerCase();
+}
+
+// 幂等：仅在首次初始化数据目录时创建一次；用户删除站点后不会在下次启动又冒出来。
+function ensureDefaultSite(rootDir) {
+  const marker = defaultSiteMarker(rootDir);
+  const sites = configStore.readSites(rootDir);
+  const probeRoot = path.join(rootDir, 'www', 'localhost');
+  const indexPath = path.join(probeRoot, 'index.php');
+  let site = sites.find((item) => item.id === DEFAULT_PROBE_SITE_ID) ||
+    sites.find((item) => String(item.domain || '').toLowerCase() === 'localhost' && Number(item.port || 80) === 80);
+
+  if (fs.existsSync(marker)) {
+    return { created: false, site: site || null, indexCreated: false };
+  }
+
+  let created = false;
+  let indexCreated = false;
+  if (!site) {
+    configStore.ensureDir(probeRoot);
+    if (!fs.existsSync(indexPath)) {
+      fs.writeFileSync(indexPath, phpProbePage(), 'utf8');
+      indexCreated = true;
+    }
+    site = addSite(rootDir, {
+      id: DEFAULT_PROBE_SITE_ID,
+      name: '本地 PHP 探针',
+      domain: 'localhost',
+      port: 80,
+      root: probeRoot,
+      framework: 'php',
+      notes: '初始化时自动创建，访问 http://localhost/ 查看 PHP 探针'
+    });
+    created = true;
+  } else if (samePath(site.root, probeRoot) && !fs.existsSync(indexPath)) {
+    configStore.ensureDir(probeRoot);
+    fs.writeFileSync(indexPath, phpProbePage(), 'utf8');
+    indexCreated = true;
+  }
+
+  fs.writeFileSync(marker, JSON.stringify({
+    siteId: site.id,
+    created,
+    createdAt: new Date().toISOString()
+  }, null, 2), 'utf8');
+  return { created, site, indexCreated };
 }
 
 function toggleSite(rootDir, id) {
@@ -677,6 +814,14 @@ function requireBundled(command, label) {
   return command;
 }
 
+function phpCgiExecutable(version) {
+  if (!version?.phpPath) return '';
+  const name = process.platform === 'win32' ? 'php-cgi.exe' : 'php-cgi';
+  const besidePhp = path.join(path.dirname(version.phpPath), name);
+  if (fs.existsSync(besidePhp)) return besidePhp;
+  return version.phpCgiPath || '';
+}
+
 async function ensureMysqlInitialized(rootDir, runtime) {
   const dataDir = path.join(rootDir, 'mysql', 'data');
   configStore.ensureDir(dataDir);
@@ -694,6 +839,17 @@ async function ensureMysqlInitialized(rootDir, runtime) {
 async function startService(rootDir, name) {
   const config = configStore.readConfig(rootDir);
   const runtime = configStore.runtimeInfo();
+
+  if (name === 'php') {
+    const version = config.php.versions.find((item) => item.id === config.php.activeVersionId) ||
+      config.php.versions[0];
+    const executable = requireBundled(phpCgiExecutable(version), 'php-cgi');
+    const args = ['-b', '127.0.0.1:9000'];
+    if (version?.iniPath && fs.existsSync(version.iniPath)) args.push('-c', version.iniPath);
+    const pid = startDetached(executable, args, { cwd: rootDir });
+    writeServicePid(rootDir, name, pid);
+    return { name, running: true, pid };
+  }
 
   if (name === 'nginx') {
     const executable = requireBundled(config.nginx.executable || runtime.nginx.executable, 'nginx');
@@ -739,6 +895,21 @@ async function startService(rootDir, name) {
 async function stopService(rootDir, name) {
   const config = configStore.readConfig(rootDir);
   const runtime = configStore.runtimeInfo();
+
+  if (name === 'php') {
+    const pid = readServicePid(rootDir, name);
+    if (pid && isPidAlive(pid)) {
+      try {
+        process.kill(pid);
+      } catch {
+        // 进程可能刚好退出，下面统一按 PID 存活状态判断。
+      }
+      for (let i = 0; i < 10 && isPidAlive(pid); i += 1) await sleep(100);
+      if (isPidAlive(pid)) throw new Error('PHP-CGI 停止失败，请手动结束进程');
+    }
+    removeServicePid(rootDir, name);
+    return { name, running: false };
+  }
 
   if (name === 'nginx') {
     const executable = requireBundled(config.nginx.executable || runtime.nginx.executable, 'nginx');
@@ -828,23 +999,31 @@ async function probeService(rootDir, name) {
 async function serviceStatuses(rootDir) {
   const runtime = configStore.runtimeInfo();
   const config = configStore.readConfig(rootDir);
-  const [nginx, mysql, redis] = await Promise.all([
+  const [nginx, mysql, php, redis] = await Promise.all([
     probeService(rootDir, 'nginx'),
     probeService(rootDir, 'mysql'),
+    probeService(rootDir, 'php'),
     probeService(rootDir, 'redis')
   ]);
   return {
     nginx: { ...nginx, name: 'Nginx', version: runtime.nginx.version, executable: runtime.nginx.executable },
     mysql: { ...mysql, name: 'MySQL', version: runtime.mysql.version, executable: runtime.mysql.executable },
-    php: { running: true, name: 'PHP', version: runtime.php.map((item) => item.version).join(' / '), versions: config.php.versions.length },
+    php: {
+      ...php,
+      name: 'PHP-CGI',
+      version: runtime.php.map((item) => item.version).join(' / '),
+      executable: phpCgiExecutable(config.php.versions.find((item) => item.id === config.php.activeVersionId) ||
+        config.php.versions[0]),
+      versions: config.php.versions.length
+    },
     redis: { ...redis, name: 'Redis', version: runtime.redis.version, executable: runtime.redis.executable }
   };
 }
 
 /* ------------------------------ 启动时自动拉起服务 ------------------------------ */
 
-const AUTO_START_ORDER = ['nginx', 'mysql', 'redis'];
-const AUTO_START_LABELS = { nginx: 'Nginx', mysql: 'MySQL', redis: 'Redis' };
+const AUTO_START_ORDER = ['php', 'nginx', 'mysql', 'redis'];
+const AUTO_START_LABELS = { php: 'PHP-CGI', nginx: 'Nginx', mysql: 'MySQL', redis: 'Redis' };
 let autoStartPromise = null;
 
 function sleep(ms) {
@@ -933,6 +1112,7 @@ module.exports = {
   updateSite,
   deleteSite,
   toggleSite,
+  ensureDefaultSite,
   nginxAction,
   testPhp,
   addPhpVersion,
