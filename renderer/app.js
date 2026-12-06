@@ -109,6 +109,23 @@ function showModal({ title, body, submitText = '保存', wide = false, onConfirm
       if (event.target === backdrop) close(false);
     });
 
+    // 弹窗中带 data-pick-dir 的按钮：调用系统目录选择框并回填到同名输入框。
+    form.addEventListener('click', async (event) => {
+      const button = event.target.closest('button[data-pick-dir]');
+      if (!button) return;
+      const input = form.elements[button.dataset.pickDir];
+      if (!input) return;
+      try {
+        const dir = await call('app:selectDirectory', {
+          title: button.dataset.pickTitle || '选择目录',
+          defaultPath: input.value || undefined
+        });
+        if (dir) input.value = dir;
+      } catch (error) {
+        toast(error.message || String(error), 'error');
+      }
+    });
+
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       submit.disabled = true;
@@ -516,7 +533,13 @@ function openSiteModal(site = null) {
       ${field('name', '站点名称', site?.name || '', 'text', 'placeholder="例如 my-blog"')}
       ${field('domain', '域名', site?.domain || 'localhost')}
       ${field('port', '监听端口', site?.port || 80, 'number', 'min="1" max="65535"')}
-      ${field('root', '网站根目录', site?.root || '', 'text', 'placeholder="D:/projects/my-blog"')}
+      <label class="field">
+        <span>网站根目录</span>
+        <div class="field-with-button">
+          <input name="root" type="text" value="${esc(site?.root || '')}" placeholder="D:/projects/my-blog" />
+          <button class="btn btn-ghost pick-dir-btn" type="button" data-pick-dir="root" data-pick-title="选择网站根目录">选择</button>
+        </div>
+      </label>
       <label class="field">
         <span>框架预设</span>
         <select name="framework">${frameworkOptions(site?.framework || 'static')}</select>

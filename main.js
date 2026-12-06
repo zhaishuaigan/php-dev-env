@@ -108,9 +108,10 @@ ipcMain.handle('window:action', async (event, payload = {}) => {
   return { ok: true };
 });
 
-ipcMain.handle('app:selectDirectory', async () => {
+ipcMain.handle('app:selectDirectory', async (event, payload = {}) => {
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: '选择数据与配置目录',
+    title: payload.title || '选择数据与配置目录',
+    defaultPath: payload.defaultPath || undefined,
     properties: ['openDirectory', 'createDirectory']
   });
   if (result.canceled || !result.filePaths.length) return null;

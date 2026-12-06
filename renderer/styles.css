@@ -678,6 +678,23 @@ tbody tr:hover {
   font-size: 12px;
 }
 
+.field-with-button {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+
+.field-with-button input {
+  flex: 1;
+  min-width: 0;
+}
+
+.pick-dir-btn {
+  flex: none;
+  padding-inline: 16px;
+}
+
 .code-editor {
   min-height: 180px;
   resize: vertical;
