@@ -256,6 +256,10 @@ ipcMain.handle('php:getIni', async () => services.getPhpIni(requireRoot()));
 ipcMain.handle('php:saveIni', async (event, payload = {}) =>
   services.savePhpIni(requireRoot(), payload.content || '', payload.path)
 );
+ipcMain.handle('php:listExtensions', async () => services.phpExtensions(requireRoot()));
+ipcMain.handle('php:setExtension', async (event, payload = {}) =>
+  services.setPhpExtension(requireRoot(), payload.id, Boolean(payload.enabled))
+);
 
 /* ------------------------------ Redis 管理 ------------------------------ */
 

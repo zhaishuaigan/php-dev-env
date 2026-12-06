@@ -288,6 +288,17 @@
 
           <div class="panel">
             <div class="panel-head">
+              <div>
+                <h2>常用扩展</h2>
+                <span class="muted small">作用于当前 PHP 版本，切换后自动更新 php.ini；PHP-CGI 运行中会自动重启</span>
+              </div>
+              <button id="php-extensions-refresh" class="btn btn-secondary" type="button">刷新状态</button>
+            </div>
+            <div id="php-extension-list" class="extension-grid"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
               <h2>php.ini 配置</h2>
               <span id="php-ini-path" class="muted small"></span>
             </div>

@@ -9,7 +9,7 @@
 - **服务管理**：总览页卡片开关控制 PHP-CGI / Nginx / MySQL / Redis 启停；打开软件自动启动所有服务。
 - **网站管理**：新增 / 编辑站点并自动生成 Nginx vhost，支持 PHP 通用、静态站、SPA、Laravel、ThinkPHP、WordPress、反向代理；初始化数据目录后自动创建 `localhost:80` 的 PHP 探针站点。
 - **MySQL 管理**：数据库与表浏览、描述、SQL 执行、导入导出。
-- **PHP 管理**：内置 8.3 / 8.4 双版本切换、CLI 终端、php.ini 编辑。
+- **PHP 管理**：内置 8.3 / 8.4 双版本切换、CLI 终端、常用扩展一键启停、php.ini 编辑。
 - **Redis 管理**：键扫描、查看、统计、增删改。
 - **界面**：无边框窗口、明暗主题、圆形细滚动条。
 
@@ -172,6 +172,14 @@ npm run build:win
 - 首次创建 `<数据目录>/www/localhost/index.php`，并注册 `localhost:80` 的 PHP 通用站点，vhost 走 `127.0.0.1:9000`。
 - 标记文件 `<数据目录>/config/default-site.json` 记录已初始化；用户后续删除站点不会在下次启动又自动重建。
 - 若数据目录里已有 `localhost:80` 站点，则不覆盖用户配置，只写入标记文件。
+
+### PHP 扩展管理
+
+PHP 管理页的"常用扩展"通过 `php:listExtensions` / `php:setExtension` 操作当前激活版本的 `php.ini`：
+
+- 启用写入 `extension=xxx`，禁用改为 `;extension=xxx`；OPcache 使用 `zend_extension=opcache`。重复配置只会保留第一条生效。
+- 只有内置 PHP 的 `ext/` 目录中存在对应 DLL 时开关才可点击；例如内置 PHP 未附带 Redis 扩展时会显示"内置未提供"。
+- 修改后如果 PHP-CGI 正在运行，会自动重启使配置立即生效；同时刷新下方 php.ini 编辑器内容。
 
 ### 增加一种内置服务
 

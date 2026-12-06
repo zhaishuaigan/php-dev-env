@@ -1062,6 +1062,63 @@ tbody tr:hover {
   margin-top: 12px;
 }
 
+.extension-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.extension-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+
+.extension-card.enabled {
+  border-color: var(--line-strong);
+}
+
+.extension-card.unavailable {
+  opacity: .55;
+}
+
+.extension-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.extension-head strong {
+  font-size: 14px;
+}
+
+.extension-name {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.extension-card p {
+  margin: 0;
+  min-height: 36px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.extension-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+}
+
 /* ---------------- Redis ---------------- */
 
 .mini-stat-grid {
@@ -1242,7 +1299,8 @@ tbody tr:hover {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .version-grid {
+  .version-grid,
+  .extension-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

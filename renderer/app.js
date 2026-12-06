@@ -933,8 +933,33 @@ function bindPhpEvents() {
       const result = await call('php:saveIni', { content: $('#php-ini-editor').value });
       $('#php-ini-path').textContent = result.path;
       toast('php.ini 已保存');
+      await loadPhpExtensions().catch(() => {});
     } catch (error) {
       toast(error.message, 'error');
+    }
+  });
+
+  $('#php-extensions-refresh').addEventListener('click', () => {
+    loadPhpExtensions().catch((error) => toast(error.message, 'error'));
+  });
+
+  $('#php-extension-list').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-extension]');
+    if (!button || button.disabled) return;
+    const id = button.dataset.extension;
+    const enabled = button.getAttribute('aria-checked') !== 'true';
+    button.disabled = true;
+    try {
+      const result = await call('php:setExtension', { id, enabled });
+      const extra = [];
+      if (result.restarted) extra.push('PHP-CGI 已重启');
+      if (result.restartError) extra.push(`重启失败：${result.restartError}`);
+      toast(`${id} 已${enabled ? '启用' : '禁用'}${extra.length ? `，${extra.join('；')}` : ''}`,
+        result.restartError ? 'error' : 'info');
+      await loadPhp();
+    } catch (error) {
+      toast(error.message, 'error');
+      button.disabled = false;
     }
   });
 
@@ -985,6 +1010,43 @@ async function loadPhp() {
   const ini = await call('php:getIni');
   $('#php-ini-path').textContent = ini.path;
   $('#php-ini-editor').value = ini.content || '';
+  await loadPhpExtensions();
+}
+
+async function loadPhpExtensions() {
+  const host = $('#php-extension-list');
+  host.innerHTML = '<div class="muted">正在读取扩展状态…</div>';
+  const items = await call('php:listExtensions');
+  renderPhpExtensions(items);
+}
+
+function renderPhpExtensions(items) {
+  const host = $('#php-extension-list');
+  if (!items.length) {
+    host.innerHTML = '<div class="empty">暂无可用扩展</div>';
+    return;
+  }
+  host.innerHTML = items.map((item) => {
+    const state = item.available ? (item.enabled ? '已启用' : '未启用') : '内置未提供';
+    return `
+      <div class="extension-card ${item.enabled ? 'enabled' : ''} ${item.available ? '' : 'unavailable'}">
+        <div class="extension-head">
+          <strong>${esc(item.label)}</strong>
+          <span class="extension-name">${esc(item.id)}</span>
+        </div>
+        <p>${esc(item.description)}</p>
+        <div class="extension-foot">
+          <span class="muted small">${esc(item.group || '常用')} · ${esc(state)}</span>
+          <button class="switch" type="button" role="switch" aria-checked="${item.enabled}"
+            aria-label="${item.enabled ? '禁用' : '启用'} ${esc(item.label)}"
+            title="${item.available ? `${item.enabled ? '禁用' : '启用'} ${esc(item.label)}` : '当前 PHP 未提供该扩展'}"
+            data-extension="${esc(item.id)}" ${item.available ? '' : 'disabled'}>
+            <span class="switch-thumb"></span>
+          </button>
+        </div>
+      </div>
+    `;
+  }).join('');
 }
 
 function renderPhpVersions() {

@@ -230,7 +230,8 @@ function preparePhpIni(version, rootDir) {
   let content = fs.readFileSync(source, 'utf8');
   const phpDir = path.join(runtime.root, 'php', version.id.replace('php-', ''));
   content = content.replace(/^\s*;?\s*extension_dir\s*=.*$/m, `extension_dir = "${toUnixPath(path.join(phpDir, 'ext'))}"`);
-  content = content.replace(/^;\s*extension=(mysqli|pdo_mysql|mbstring|curl|openssl|intl)\b/gm, 'extension=$1');
+  // 只匹配行首紧邻分号的标准配置行，避免把说明文档里的 ";   extension=mysqli" 也启用造成重复加载。
+  content = content.replace(/^;extension=(mysqli|pdo_mysql|mbstring|curl|openssl|intl)\b/gm, 'extension=$1');
   content = content.replace(/^\s*;?\s*date\.timezone\s*=.*$/m, 'date.timezone = Asia/Shanghai');
   content = content.replace(/^\s*;?\s*session\.save_path\s*=.*$/m, `session.save_path = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);
   content = content.replace(/^\s*;?\s*upload_tmp_dir\s*=.*$/m, `upload_tmp_dir = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);

@@ -762,6 +762,140 @@ function savePhpIni(rootDir, content, targetPath) {
   return { path: iniPath };
 }
 
+/* ------------------------------ PHP 常用扩展 ------------------------------ */
+
+const PHP_EXTENSION_CATALOG = [
+  { id: 'mysqli', label: 'MySQLi', description: '连接 MySQL 数据库，面向对象与过程式 API', group: '数据库' },
+  { id: 'pdo_mysql', label: 'PDO MySQL', description: 'PDO 的 MySQL 驱动，推荐用于新项目', group: '数据库' },
+  { id: 'pdo_sqlite', label: 'PDO SQLite', description: 'PDO 的 SQLite 驱动', group: '数据库' },
+  { id: 'sqlite3', label: 'SQLite3', description: 'SQLite3 原生接口', group: '数据库' },
+  { id: 'mbstring', label: '多字节字符串', description: '中文等 UTF-8 字符串处理，许多框架依赖', group: '文本' },
+  { id: 'intl', label: '国际化', description: '日期、数字、货币格式化与排序', group: '文本' },
+  { id: 'gettext', label: 'Gettext', description: '多语言翻译支持', group: '文本' },
+  { id: 'curl', label: 'cURL', description: 'HTTP / HTTPS 请求与接口调用', group: '网络' },
+  { id: 'openssl', label: 'OpenSSL', description: 'HTTPS、加密与证书相关功能', group: '网络' },
+  { id: 'sockets', label: 'Sockets', description: '底层 TCP / UDP 套接字通信', group: '网络' },
+  { id: 'soap', label: 'SOAP', description: 'SOAP Web Service 客户端与服务端', group: '网络' },
+  { id: 'ftp', label: 'FTP', description: 'FTP 文件传输', group: '网络' },
+  { id: 'gd', label: 'GD', description: '图片处理、验证码与缩略图', group: '图像' },
+  { id: 'exif', label: 'EXIF', description: '读取图片元数据，依赖 mbstring', group: '图像' },
+  { id: 'zip', label: 'Zip', description: '创建与解压 ZIP 压缩包', group: '文件' },
+  { id: 'fileinfo', label: 'Fileinfo', description: '检测文件类型与 MIME', group: '文件' },
+  { id: 'bcmath', label: 'BCMath', description: '任意精度数学计算', group: '常用' },
+  { id: 'opcache', label: 'OPcache', description: '字节码缓存，显著提升 PHP 性能', group: '常用', directive: 'zend_extension' },
+  { id: 'redis', label: 'Redis', description: 'Redis 客户端扩展（需 PHP 自带或另行安装 DLL）', group: '常用' }
+];
+
+function phpExtensionDirective(item) {
+  return item.directive || 'extension';
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function phpExtensionPattern(item) {
+  const directive = phpExtensionDirective(item);
+  const name = escapeRegExp(item.id);
+  return new RegExp(`^\\s*(;?)${directive}\\s*=\\s*["']?(?:php_)?${name}(?:\\.dll)?["']?(?:\\s*;.*)?$`, 'i');
+}
+
+function activePhpVersion(rootDir) {
+  const config = configStore.readConfig(rootDir);
+  const version = config.php.versions.find((item) => item.id === config.php.activeVersionId) ||
+    config.php.versions[0];
+  if (!version) throw new Error('请先配置 PHP 版本');
+  return version;
+}
+
+function activePhpIniPath(rootDir, version) {
+  const iniPath = version.iniPath || path.join(rootDir, 'php', 'php.ini');
+  configStore.ensureDir(path.dirname(iniPath));
+  if (!fs.existsSync(iniPath)) fs.writeFileSync(iniPath, '; php.ini\n', 'utf8');
+  return iniPath;
+}
+
+function phpExtensionDir(version) {
+  if (!version?.phpPath) return '';
+  const dir = path.join(path.dirname(version.phpPath), 'ext');
+  return fs.existsSync(dir) ? dir : '';
+}
+
+function phpExtensionDll(version, id) {
+  const dir = phpExtensionDir(version);
+  return dir ? path.join(dir, `php_${id}.dll`) : '';
+}
+
+function phpExtensions(rootDir) {
+  const version = activePhpVersion(rootDir);
+  const iniPath = activePhpIniPath(rootDir, version);
+  const lines = fs.readFileSync(iniPath, 'utf8').split(/\r?\n/);
+  return PHP_EXTENSION_CATALOG.map((item) => {
+    const pattern = phpExtensionPattern(item);
+    const match = lines.map((line) => line.match(pattern)).find(Boolean);
+    const dll = phpExtensionDll(version, item.id);
+    return {
+      ...item,
+      directive: phpExtensionDirective(item),
+      enabled: Boolean(match && !match[1]),
+      available: Boolean(dll) && fs.existsSync(dll)
+    };
+  });
+}
+
+async function setPhpExtension(rootDir, id, enabled) {
+  const item = PHP_EXTENSION_CATALOG.find((entry) => entry.id === id);
+  if (!item) throw new Error('不支持的扩展');
+  const version = activePhpVersion(rootDir);
+  const dll = phpExtensionDll(version, id);
+  if (!dll || !fs.existsSync(dll)) {
+    throw new Error(`当前 PHP 未提供 ${item.label} 扩展，请检查 ext 目录`);
+  }
+
+  const iniPath = activePhpIniPath(rootDir, version);
+  const content = fs.readFileSync(iniPath, 'utf8');
+  const newline = content.includes('\r\n') ? '\r\n' : '\n';
+  const lines = content.split(/\r?\n/);
+  const pattern = phpExtensionPattern(item);
+  const directive = phpExtensionDirective(item);
+  let firstIndex = -1;
+  let matched = false;
+
+  lines.forEach((line, index) => {
+    if (!pattern.test(line)) return;
+    matched = true;
+    if (firstIndex < 0) firstIndex = index;
+    // 重复配置只保留第一条生效，其余统一注释掉，避免误判。
+    lines[index] = `${enabled && index === firstIndex ? '' : ';'}${directive}=${id}`;
+  });
+
+  if (!matched) {
+    let insertAt = -1;
+    lines.forEach((line, index) => {
+      if (/^\s*;?(?:zend_)?extension\s*=/.test(line)) insertAt = index;
+    });
+    if (insertAt >= 0) lines.splice(insertAt + 1, 0, `${directive}=${id}`);
+    else lines.push(`${directive}=${id}`);
+  }
+  fs.writeFileSync(iniPath, lines.join(newline), 'utf8');
+
+  // PHP-CGI 正在运行时必须重启，否则探针与站点仍用旧配置。
+  let restarted = false;
+  let restartError = '';
+  try {
+    const status = await probeService(rootDir, 'php');
+    if (status.running) {
+      await stopService(rootDir, 'php');
+      await startService(rootDir, 'php');
+      await sleep(300);
+      restarted = true;
+    }
+  } catch (error) {
+    restartError = error.message || String(error);
+  }
+  return { id, enabled: Boolean(enabled), iniPath, restarted, restartError };
+}
+
 /* ------------------------------ 内置服务控制 ------------------------------ */
 
 function servicePidFile(rootDir, name) {
@@ -1122,6 +1256,8 @@ module.exports = {
   openPhpTerminal,
   getPhpIni,
   savePhpIni,
+  phpExtensions,
+  setPhpExtension,
   startService,
   stopService,
   serviceStatuses,
