@@ -1,0 +1,219 @@
+# PHP集成开发环境
+
+基于 Electron 的 Windows 本地 PHP 开发环境，把 Nginx / MySQL / PHP / Redis 打包进一个便携 EXE，首次运行通过向导选择数据目录，之后打开软件自动拉起全部服务。
+
+## 功能特性
+
+- **单文件分发**：`dist/PHP集成开发环境.exe`，内置运行时约 494 MB，首次解压一次，后续复用缓存秒开。
+- **首启向导**：选择数据目录，自动生成 `nginx.conf`、`redis.conf`、`my.ini` 与 PHP ini。
+- **服务管理**：总览页卡片开关控制 Nginx / MySQL / Redis 启停；打开软件自动启动所有服务。
+- **网站管理**：新增 / 编辑站点并自动生成 Nginx vhost，支持静态站、SPA、Laravel、ThinkPHP、WordPress、反向代理。
+- **MySQL 管理**：数据库与表浏览、描述、SQL 执行、导入导出。
+- **PHP 管理**：内置 8.3 / 8.4 双版本切换、CLI 终端、php.ini 编辑。
+- **Redis 管理**：键扫描、查看、统计、增删改。
+- **界面**：无边框窗口、明暗主题、圆形细滚动条。
+
+## 环境要求
+
+| 项目 | 版本 |
+| --- | --- |
+| 操作系统 | Windows x64（运行时为 Windows 二进制） |
+| Node.js | 22.x（实测 22.23.4） |
+| npm | 10.x |
+| Electron | 45.6.1（`devDependencies`） |
+| electron-builder | 26.18.0（`devDependencies`） |
+
+## 快速开始
+
+### 1. 克隆与安装依赖
+
+```bash
+git clone https://github.com/zhaishuaigan/php-dev-env.git
+cd php-dev-env
+npm install
+```
+
+国内网络可为 Electron 与 builder 指定镜像：
+
+```bash
+set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
+set ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/
+npm install
+```
+
+### 2. 准备内置运行时（关键）
+
+仓库**不包含** `runtime/`（约 494 MB，已加入 `.gitignore`），需要从官方渠道自行下载并按下表放置。目录缺失时软件能启动，但服务会因"未找到内置 xxx"而无法运行。
+
+必需文件清单：
+
+| 路径 | 说明 |
+| --- | --- |
+| `runtime/nginx/nginx.exe` | Nginx 主程序 |
+| `runtime/nginx/conf/mime.types` | Nginx MIME 配置，生成配置时会引用 |
+| `runtime/mysql/bin/mysqld.exe` | MySQL 服务端 |
+| `runtime/mysql/bin/mysql.exe` | MySQL 客户端 |
+| `runtime/mysql/bin/mysqldump.exe` | 导出工具 |
+| `runtime/mysql/bin/mysqladmin.exe` | 关闭服务用 |
+| `runtime/php/8.3/php.exe` | PHP 8.3 CLI |
+| `runtime/php/8.3/php.ini-development` | 生成用户 ini 的模板 |
+| `runtime/php/8.4/php.exe` | PHP 8.4 CLI |
+| `runtime/php/8.4/php.ini-development` | 生成用户 ini 的模板 |
+| `runtime/redis/redis-server.exe` | Redis 服务端 |
+| `runtime/redis/redis-cli.exe` | Redis 客户端，同时用于服务探测与关闭 |
+| `runtime/redis/msys-*.dll` | Redis Windows 版依赖，须与 exe 同目录 |
+
+下载渠道（本项目对应版本）：
+
+| 组件 | 版本 | 获取地址 |
+| --- | --- | --- |
+| Nginx | 1.30.8 | https://nginx.org/en/download.html → nginx/Windows 标签 |
+| MySQL | 8.4.13 | https://dev.mysql.com/downloads/mysql/ → MySQL Community Server，ZIP Archive |
+| PHP | 8.3.37 / 8.4.28 | https://windows.php.net/download/ → **NTS x64** 压缩包，保留 `php.ini-development` |
+| Redis | 8.12.1 | https://github.com/redis-windows/redis-windows/releases/tag/8.12.1 → 含 MSYS DLL 的压缩包 |
+
+放置后的目录结构：
+
+```text
+runtime/
+├── nginx/          # nginx.exe、conf/mime.types 等
+├── mysql/          # bin/ 下为 mysql、mysqld、mysqldump、mysqladmin
+├── php/
+│   ├── 8.3/        # php.exe、php.ini-development、ext/
+│   └── 8.4/
+└── redis/          # redis-server.exe、redis-cli.exe、msys-*.dll
+```
+
+> 更换版本时需同步修改 `main/config.js` 的 `runtimeInfo()`：Nginx/MySQL/Redis 的 `version` 字符串、PHP 的 `id`/`name`/`iniPathTemplate`。PHP 目录名由 `id` 去掉 `php-` 前缀推导（如 `php-8.4` → `runtime/php/8.4`）。
+
+### 3. 校验并启动
+
+```bash
+npm run check     # 语法检查
+npm start         # 启动应用
+npm run dev       # 启动并打开 DevTools
+```
+
+首次运行会显示初始化向导，选择数据目录（默认 `<程序目录>/data`）后进入主界面；此时会自动启动三个服务。MySQL 首次启动需初始化数据目录，可能耗时几十秒。
+
+## 打包单文件
+
+```bash
+npm run build:win
+```
+
+产物为 `dist/PHP集成开发环境.exe`（约 175 MB）。
+
+构建脚本说明：
+
+- `prebuild:win` → `build/patch-portable.js`：临时替换 electron-builder 的 portable NSIS 模板。
+- `build:win`：electron-builder 打包，`extraResources` 会把整个 `runtime/` 打进 EXE；图标取 `build/icon.ico`，启动画面取 `build/splash.bmp`。
+- `postbuild:win` → `build/patch-portable.js restore`：恢复 node_modules 中的原始模板。
+
+默认 portable 模板每次启动都会删除缓存并重新解压 494 MB 运行时。本项目改用 `build/portable-cache.nsi` 实现真正的缓存复用：
+
+- 缓存目录：`%LOCALAPPDATA%\PHPIDE-1.1.0`（不在 `%TEMP%`，避免被系统清理）。
+- 缓存标记：`cache-version.txt`，内容是源码 + 运行时内容哈希；任何改动都会使缓存失效并重新解压。
+- 需要强制重新解压时，删除上述目录即可。
+
+## 项目结构
+
+```text
+.
+├── main.js                  # 主进程入口、窗口管理、全部 IPC 处理器
+├── preload.js               # contextBridge 暴露 stackdesk.call / onWindowMaximized
+├── main/
+│   ├── config.js            # 默认配置、配置读写、数据目录初始化、内置运行时探测
+│   └── services.js          # 服务启停/探测、站点、MySQL、PHP、Redis 全部后端逻辑
+├── renderer/
+│   ├── index.html           # 界面结构（首启向导 + 五个视图）
+│   ├── app.js               # 渲染层状态、事件绑定、loadView 数据加载
+│   └── styles.css           # 明暗主题与滚动条样式
+├── build/
+│   ├── icon.ico / icon.png  # 应用图标
+│   ├── splash.bmp           # 首次解压期间显示的启动画面
+│   ├── portable-cache.nsi   # 自定义便携版缓存模板
+│   ├── patch-portable.js    # 构建前替换 / 构建后恢复模板
+│   └── install-git-hooks.sh # 安装自动推送钩子
+├── runtime/                 # 内置运行时（不入库，需自行准备）
+├── package.json
+└── README.md
+```
+
+## 架构与扩展指引
+
+### 进程与通信
+
+渲染层不接触 Node API，统一通过 `window.stackdesk.call(channel, payload)` 调用主进程 IPC；返回值为 `{ ok, data }` 或 `{ ok: false, error }`。新增功能的标准流程：
+
+1. 在 `main.js` 增加 `ipcMain.handle('xxx:action', async (event, payload) => ...)`。
+2. 在 `renderer/app.js` 用 `await call('xxx:action', payload)` 调用并处理错误。
+3. 需要新配置项时，在 `main/config.js` 的 `defaultConfig()` 中补默认值；`mergeDefaults()` 会把它合并进旧配置，无需改版本号。
+
+主要 IPC 分组：`app:*`（窗口、向导、配置、路径）、`service:*`（服务）、`site:*` / `nginx:*`、`mysql:*`、`php:*`、`redis:*`。
+
+### 服务启动流程
+
+`main/services.js` 的 `autoStartAll(rootDir)` 在进程内只执行一次：
+
+1. 读取 `autoStartServices` 配置（默认 `true`）。
+2. 依次探测 `nginx → mysql → redis`，已运行的跳过。
+3. `startService()` 以隐藏窗口方式后台启动，写入 `logs/<name>.pid`。
+4. 启动后 500 ms 校验进程存活，防止端口占用时误报成功。
+
+主进程在 `app.whenReady()` 且已有配置时立即触发；渲染层在 `enterApp()` 末尾也会调用并提示结果，两条路径共用同一个 Promise，不会重复启动。
+
+### 增加一种内置服务
+
+需要同步改动 `main/services.js` 中以下几处：`AUTO_START_ORDER` 与 `AUTO_START_LABELS`、`startService()`、`stopService()`、`probeService()`、`serviceStatuses()`；再在 `main/config.js` 的 `runtimeInfo()` 中登记可执行文件路径。PID 文件统一放在数据目录的 `logs/<name>.pid`。
+
+## 配置参考
+
+数据目录由向导写入 `%APPDATA%/PHP集成开发环境/setup.json`，业务配置在 `<数据目录>/config/app.json`：
+
+```json
+{
+  "version": 2,
+  "theme": "dark",
+  "autoStartServices": true,
+  "nginx": { "executable": "...", "vhostDir": "..." },
+  "mysql": { "host": "127.0.0.1", "port": 3306, "user": "root", "password": "" },
+  "php": { "activeVersionId": "php-8.4", "versions": [] },
+  "redis": { "host": "127.0.0.1", "port": 6379, "password": "", "database": 0 }
+}
+```
+
+常用可调项：
+
+| 字段 | 作用 |
+| --- | --- |
+| `autoStartServices` | 设为 `false` 可关闭"打开软件自动启动服务" |
+| `theme` | `dark` / `light` |
+| `mysql.port` / `redis.port` | 客户端连接端口，改端口时也需改对应 conf |
+| `php.activeVersionId` | 当前 PHP 版本 |
+
+数据目录会自动生成以下子目录：`config/`、`sites/`、`nginx/vhost`、`nginx/temp/*`、`mysql/data`、`mysql/exports`、`mysql/imports`、`php/bin`、`php/temp`、`redis/data`、`logs/`。
+
+## Git 约定
+
+远端为 `https://github.com/zhaishuaigan/php-dev-env.git`（`main` 分支）。每次修改源码后提交即可，`.git/hooks/post-commit` 会自动推送；新克隆的机器执行一次：
+
+```bash
+sh build/install-git-hooks.sh
+```
+
+## 常见问题
+
+**启动服务报"未找到内置 xxx"**：`runtime/` 目录不完整或路径不符合上表，对照必需文件清单检查。
+
+**MySQL 首次启动很慢**：首次会执行 `mysqld --initialize-insecure` 初始化数据目录，属正常现象；日志在 `<数据目录>/logs/mysql-error.log`。
+
+**端口被占用**：默认使用 80（站点 vhost）、3306、6379，另 PHP fastcgi 默认走 127.0.0.1:9000。自动启动会检测进程是否存活，启动后立即退出会在总览提示失败。
+
+**改了代码但 EXE 没变化**：需要重新执行 `npm run build:win`。便携版缓存按内容哈希失效，重新构建后首次启动会重新解压一次。
+
+**想恢复首启向导**：删除 `%APPDATA%/PHP集成开发环境/setup.json`（不会删除数据目录）。
+
+## 许可证
+
+包配置中声明为 MIT。
