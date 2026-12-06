@@ -173,6 +173,24 @@ ipcMain.handle('app:setup', async (event, payload = {}) => {
   return { rootDir, config: configStore.readConfig(rootDir), defaultSite: defaultSite.site };
 });
 
+// 重新设置工作目录：先停止旧目录的所有服务，再初始化新目录并写入配置。
+ipcMain.handle('app:switchRootDir', async (event, payload = {}) => {
+  const rootDir = path.resolve(payload.rootDir || '');
+  if (!rootDir || rootDir === path.parse(rootDir).root) throw new Error('请选择有效的目录');
+  const oldRoot = requireRoot();
+  if (oldRoot === rootDir) throw new Error('新目录与当前工作目录相同，无需切换');
+
+  // 避免旧目录的服务残留占用端口，先完整停止再切换。
+  await services.stopAllServices(oldRoot);
+  services.resetAutoStart();
+
+  configStore.ensureStructure(rootDir);
+  configStore.readConfig(rootDir);
+  const defaultSite = services.ensureDefaultSite(rootDir);
+  writeSetup(rootDir);
+  return { rootDir, config: configStore.readConfig(rootDir), defaultSite: defaultSite.site };
+});
+
 ipcMain.handle('app:resetSetup', async () => {
   clearSetup();
   return { ok: true };

@@ -241,6 +241,41 @@ async function enterApp() {
   void autoStartServices();
 }
 
+function openSwitchRootModal() {
+  showModal({
+    title: '重新设置工作目录',
+    wide: true,
+    body: `
+      <p class="muted" style="line-height:1.8;margin:0 0 14px">
+        当前工作目录：<code>${esc(state.bootstrap.rootDir)}</code><br />
+        切换后会先停止当前所有服务，再在新目录中初始化站点、数据库与配置。旧目录的数据不会被删除。
+      </p>
+      <div class="field-with-button">
+        <input name="rootDir" type="text" value="${esc(state.bootstrap.rootDir)}" placeholder="选择新的工作目录" autocomplete="off" />
+        <button class="btn btn-secondary pick-dir-btn" type="button" data-pick-dir="rootDir" data-pick-title="选择新的工作目录">选择目录</button>
+      </div>
+    `,
+    submitText: '切换工作目录',
+    onConfirm: async (form) => {
+      const rootDir = String(form.elements.rootDir.value || '').trim();
+      if (!rootDir) throw new Error('请选择工作目录');
+      // 停止服务并切换目录由主进程完成（耗时可能较长）
+      const result = await call('app:switchRootDir', { rootDir });
+      state.bootstrap = { ...state.bootstrap, rootDir: result.rootDir, initialized: true };
+      // 清空依赖旧目录的缓存状态，避免展示旧站点/数据库
+      state.services = {};
+      state.servicePending = {};
+      state.mysql = { databases: [], tables: [], selectedDb: '', result: null };
+      state.redis = { keys: [], selectedKey: '' };
+      await enterApp();
+      toast(result.defaultSite
+        ? '工作目录已切换，已在新目录创建 localhost:80 PHP 探针站点'
+        : '工作目录已切换，服务正在启动', 'info');
+      return true;
+    }
+  });
+}
+
 async function autoStartServices() {
   toast('正在自动启动服务，首次初始化 MySQL 可能需要几十秒…');
   // 后台主进程可能在界面加载前就已开始启动，这里轮询进度以实时显示"启动中"。
@@ -381,6 +416,7 @@ function bindGlobalEvents() {
       toast(error.message, 'error');
     }
   });
+  $('#change-root').addEventListener('click', () => openSwitchRootModal());
 
   bindSiteEvents();
   bindMysqlEvents();

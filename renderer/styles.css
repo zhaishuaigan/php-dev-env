@@ -330,6 +330,13 @@ button {
   overflow: hidden;
 }
 
+.footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+}
+
 .text-btn {
   border: 0;
   background: transparent;
@@ -693,6 +700,17 @@ tbody tr:hover {
 .pick-dir-btn {
   flex: none;
   padding-inline: 16px;
+}
+
+.modal-body code {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 5px;
+  word-break: break-all;
 }
 
 .code-editor {

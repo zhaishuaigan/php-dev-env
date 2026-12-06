@@ -1260,6 +1260,12 @@ function getAutoStartStatus() {
   return { active: autoStartStatus.active, services: { ...autoStartStatus.services } };
 }
 
+// 切换工作目录后重置自动启动状态，使新目录的服务可以重新自动启动。
+function resetAutoStart() {
+  autoStartPromise = null;
+  autoStartStatus = { active: false, services: {} };
+}
+
 // 退出前按逆序停止所有正在运行的内置服务（含外部实例），避免残留进程占用端口。
 async function stopAllServices(rootDir) {
   if (!rootDir) return { results: [] };
@@ -1349,6 +1355,7 @@ module.exports = {
   serviceStatuses,
   autoStartAll,
   getAutoStartStatus,
+  resetAutoStart,
   stopAllServices,
   getStats
 };
