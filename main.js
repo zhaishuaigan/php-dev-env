@@ -1,0 +1,268 @@
+const path = require('path');
+const fs = require('fs');
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const configStore = require('./main/config');
+const services = require('./main/services');
+
+let mainWindow = null;
+
+function setupFile() {
+  return path.join(app.getPath('userData'), 'setup.json');
+}
+
+function readSetup() {
+  const file = setupFile();
+  if (!fs.existsSync(file)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return data.rootDir && fs.existsSync(data.rootDir) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSetup(rootDir) {
+  fs.mkdirSync(app.getPath('userData'), { recursive: true });
+  fs.writeFileSync(setupFile(), JSON.stringify({ rootDir }, null, 2), 'utf8');
+}
+
+function clearSetup() {
+  if (fs.existsSync(setupFile())) fs.unlinkSync(setupFile());
+}
+
+function requireRoot() {
+  const setup = readSetup();
+  if (!setup) throw new Error('尚未配置数据目录');
+  return setup.rootDir;
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1240,
+    height: 820,
+    minWidth: 960,
+    minHeight: 640,
+    frame: false,
+    backgroundColor: '#111111',
+    title: 'PHP集成开发环境',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false
+    }
+  });
+
+  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  if (process.argv.includes('--dev')) mainWindow.webContents.openDevTools({ mode: 'detach' });
+
+  mainWindow.on('maximize', () => {
+    mainWindow?.webContents.send('window:maximized', true);
+  });
+
+  mainWindow.on('unmaximize', () => {
+    mainWindow?.webContents.send('window:maximized', false);
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+app.whenReady().then(() => {
+  createWindow();
+  // 已有配置时立即拉起服务，不必等渲染进程完成首屏渲染。
+  const setup = readSetup();
+  if (setup) services.autoStartAll(setup.rootDir).catch(() => {});
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+
+/* ------------------------------ 基础 ------------------------------ */
+
+ipcMain.handle('app:getBootstrap', async () => {
+  const setup = readSetup();
+  const baseDir = process.env.PORTABLE_EXECUTABLE_DIR || process.cwd();
+  return {
+    initialized: Boolean(setup),
+    rootDir: setup?.rootDir || '',
+    defaultDir: path.join(baseDir, 'data'),
+    windowMaximized: Boolean(mainWindow?.isMaximized())
+  };
+});
+
+ipcMain.handle('window:action', async (event, payload = {}) => {
+  if (!mainWindow) return { ok: false };
+  const action = payload.action;
+  if (action === 'minimize') mainWindow.minimize();
+  else if (action === 'maximize') {
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+  } else if (action === 'close') mainWindow.close();
+  else throw new Error('不支持的窗口操作');
+  return { ok: true };
+});
+
+ipcMain.handle('app:selectDirectory', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '选择数据与配置目录',
+    properties: ['openDirectory', 'createDirectory']
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  return result.filePaths[0];
+});
+
+ipcMain.handle('app:selectFile', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '选择 SQL 文件',
+    filters: [
+      { name: 'SQL 文件', extensions: ['sql', 'txt'] },
+      { name: '所有文件', extensions: ['*'] }
+    ],
+    properties: ['openFile']
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  return result.filePaths[0];
+});
+
+ipcMain.handle('app:saveFile', async (event, payload = {}) => {
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: '保存 SQL 导出文件',
+    defaultPath: payload.defaultPath || 'export.sql',
+    filters: [{ name: 'SQL 文件', extensions: ['sql'] }]
+  });
+  if (result.canceled || !result.filePath) return null;
+  return result.filePath;
+});
+
+ipcMain.handle('app:setup', async (event, payload = {}) => {
+  const rootDir = path.resolve(payload.rootDir || '');
+  if (!rootDir || rootDir === path.parse(rootDir).root) throw new Error('请选择有效的目录');
+  configStore.ensureStructure(rootDir);
+  configStore.readConfig(rootDir);
+  writeSetup(rootDir);
+  return { rootDir, config: configStore.readConfig(rootDir) };
+});
+
+ipcMain.handle('app:resetSetup', async () => {
+  clearSetup();
+  return { ok: true };
+});
+
+ipcMain.handle('app:openPath', async (event, payload = {}) => {
+  const target = payload.path || requireRoot();
+  const result = await shell.openPath(target);
+  if (result) throw new Error(result);
+  return { opened: target };
+});
+
+ipcMain.handle('app:getConfig', async () => configStore.readConfig(requireRoot()));
+
+ipcMain.handle('app:updateConfig', async (event, payload = {}) => {
+  const rootDir = requireRoot();
+  const { section, patch } = payload;
+  if (section) {
+    return configStore.updateConfig(rootDir, { [section]: patch });
+  }
+  return configStore.updateConfig(rootDir, patch || {});
+});
+
+ipcMain.handle('app:getStats', async () => services.getStats(requireRoot()));
+
+ipcMain.handle('app:getRootDir', async () => requireRoot());
+
+ipcMain.handle('app:getRuntimeInfo', async () => configStore.runtimeInfo());
+
+ipcMain.handle('service:list', async () => services.serviceStatuses(requireRoot()));
+
+ipcMain.handle('service:start', async (event, payload = {}) =>
+  services.startService(requireRoot(), payload.service)
+);
+
+ipcMain.handle('service:stop', async (event, payload = {}) =>
+  services.stopService(requireRoot(), payload.service)
+);
+
+ipcMain.handle('service:autoStart', async () => services.autoStartAll(requireRoot()));
+
+/* ------------------------------ 网站管理 ------------------------------ */
+
+ipcMain.handle('site:list', async () => services.listSites(requireRoot()));
+ipcMain.handle('site:frameworks', async () => services.FRAMEWORKS);
+ipcMain.handle('site:add', async (event, payload) => services.addSite(requireRoot(), payload));
+ipcMain.handle('site:update', async (event, payload = {}) =>
+  services.updateSite(requireRoot(), payload.id, payload.input)
+);
+ipcMain.handle('site:delete', async (event, payload) => services.deleteSite(requireRoot(), payload.id));
+ipcMain.handle('site:toggle', async (event, payload) => services.toggleSite(requireRoot(), payload.id));
+ipcMain.handle('site:vhost', async (event, payload) => {
+  const site = services.listSites(requireRoot()).find((item) => item.id === payload.id);
+  if (!site) throw new Error('站点不存在');
+  const config = configStore.readConfig(requireRoot());
+  const vhostDir = config.nginx.vhostDir || path.join(requireRoot(), 'nginx', 'vhost');
+  const file = path.join(vhostDir, site.vhostFile || `${site.name}.conf`);
+  const target = site.enabled === false ? `${file}.disabled` : file;
+  return fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : services.generateVhost(site);
+});
+ipcMain.handle('nginx:action', async (event, payload) => services.nginxAction(requireRoot(), payload.action));
+
+/* ------------------------------ MySQL 管理 ------------------------------ */
+
+ipcMain.handle('mysql:listDatabases', async (event, payload = {}) =>
+  services.listDatabases(requireRoot(), payload.config)
+);
+ipcMain.handle('mysql:listTables', async (event, payload = {}) =>
+  services.listTables(requireRoot(), payload.database, payload.config)
+);
+ipcMain.handle('mysql:describeTable', async (event, payload = {}) =>
+  services.describeTable(requireRoot(), payload.database, payload.table, payload.config)
+);
+ipcMain.handle('mysql:query', async (event, payload = {}) =>
+  services.mysqlQuery(requireRoot(), payload.sql, payload.database, payload.config)
+);
+ipcMain.handle('mysql:execute', async (event, payload = {}) =>
+  services.mysqlExecute(requireRoot(), payload.sql, payload.database, payload.config)
+);
+ipcMain.handle('mysql:import', async (event, payload = {}) =>
+  services.importSql(requireRoot(), payload.filePath, payload.database, payload.config)
+);
+ipcMain.handle('mysql:export', async (event, payload = {}) =>
+  services.exportSql(requireRoot(), payload.outputPath, payload.database, payload.config)
+);
+
+/* ------------------------------ PHP 管理 ------------------------------ */
+
+ipcMain.handle('php:test', async (event, payload = {}) => services.testPhp(requireRoot(), payload.phpPath));
+ipcMain.handle('php:addVersion', async (event, payload) => services.addPhpVersion(requireRoot(), payload));
+ipcMain.handle('php:removeVersion', async (event, payload) => services.removePhpVersion(requireRoot(), payload.id));
+ipcMain.handle('php:setVersion', async (event, payload) => services.setPhpVersion(requireRoot(), payload.id));
+ipcMain.handle('php:cliInfo', async () => services.phpCliInfo(requireRoot()));
+ipcMain.handle('php:openTerminal', async () => services.openPhpTerminal(requireRoot()));
+ipcMain.handle('php:getIni', async () => services.getPhpIni(requireRoot()));
+ipcMain.handle('php:saveIni', async (event, payload = {}) =>
+  services.savePhpIni(requireRoot(), payload.content || '', payload.path)
+);
+
+/* ------------------------------ Redis 管理 ------------------------------ */
+
+ipcMain.handle('redis:keys', async (event, payload = {}) =>
+  services.redisKeys(requireRoot(), payload.pattern, payload.config)
+);
+ipcMain.handle('redis:keyDetail', async (event, payload = {}) =>
+  services.redisKeyDetail(requireRoot(), payload.key, payload.config)
+);
+ipcMain.handle('redis:stats', async (event, payload = {}) =>
+  services.redisStats(requireRoot(), payload.config)
+);
+ipcMain.handle('redis:set', async (event, payload = {}) =>
+  services.redisSet(requireRoot(), payload.key, payload.type, payload.value, payload.field, payload.config)
+);
+ipcMain.handle('redis:delete', async (event, payload = {}) => {
+  await services.redisCommand(requireRoot(), ['DEL', payload.key], payload.config);
+  return { key: payload.key };
+});

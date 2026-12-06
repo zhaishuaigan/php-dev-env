@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'" />
+  <title>PHP集成开发环境</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- 首次启动配置 -->
+  <div id="setup-screen" class="setup-screen">
+    <div class="window-controls setup-controls">
+      <button class="window-btn" data-window-action="minimize" type="button" title="最小化" aria-label="最小化">—</button>
+      <button class="window-btn maximize-glyph" data-window-action="maximize" type="button" title="最大化 / 还原" aria-label="最大化">□</button>
+      <button class="window-btn close-btn" data-window-action="close" type="button" title="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="setup-card">
+      <div class="brand-mark">P</div>
+      <h1>初始化 PHP集成开发环境</h1>
+      <p class="muted">选择一个目录用于保存站点配置、SQL 文件、PHP 启动脚本与应用设置。首次启动只需配置一次。</p>
+      <label class="field-label" for="setup-dir">数据与配置目录</label>
+      <div class="inline-form">
+        <input id="setup-dir" type="text" placeholder="当前目录/data" autocomplete="off" />
+        <button id="setup-choose" class="btn btn-secondary" type="button">选择目录</button>
+      </div>
+      <div class="setup-paths">
+        <span id="setup-preview" class="muted small">目录结构将在确认后自动创建</span>
+      </div>
+      <div class="setup-actions">
+        <button id="setup-confirm" class="btn btn-primary" type="button">确定并进入主界面</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主界面 -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-mark small">P</div>
+        <div>
+          <div class="brand-name">PHP集成开发环境</div>
+          <div class="brand-sub">Nginx · MySQL · PHP · Redis</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-view="dashboard" type="button">
+          <span class="nav-icon">01</span><span>总览</span>
+        </button>
+        <button class="nav-item" data-view="sites" type="button">
+          <span class="nav-icon">02</span><span>网站管理</span>
+        </button>
+        <button class="nav-item" data-view="mysql" type="button">
+          <span class="nav-icon">03</span><span>MySQL 管理</span>
+        </button>
+        <button class="nav-item" data-view="php" type="button">
+          <span class="nav-icon">04</span><span>PHP 管理</span>
+        </button>
+        <button class="nav-item" data-view="redis" type="button">
+          <span class="nav-icon">05</span><span>Redis 管理</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="footer-label">工作目录</div>
+        <div id="root-dir-label" class="footer-value" title=""></div>
+        <button id="open-root" class="text-btn" type="button">在资源管理器中打开</button>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div>
+          <div id="topbar-title" class="topbar-title">总览</div>
+          <div id="topbar-subtitle" class="topbar-subtitle">查看各模块状态与数据概况</div>
+        </div>
+        <div class="topbar-actions">
+          <button id="refresh-btn" class="btn btn-ghost" type="button">刷新</button>
+          <button id="theme-btn" class="btn btn-ghost" type="button">切换主题</button>
+          <div class="window-controls">
+            <button class="window-btn" data-window-action="minimize" type="button" title="最小化" aria-label="最小化">—</button>
+            <button class="window-btn maximize-glyph" data-window-action="maximize" type="button" title="最大化 / 还原" aria-label="最大化">□</button>
+            <button class="window-btn close-btn" data-window-action="close" type="button" title="关闭" aria-label="关闭">×</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- 总览 -->
+        <section id="dashboard" class="view" data-view="dashboard">
+          <div class="page-heading">
+            <div>
+              <h1>环境总览</h1>
+              <p class="muted">点击卡片进入对应模块的配置界面</p>
+            </div>
+          </div>
+
+          <div class="stat-grid">
+            <div class="stat-card" data-goto="sites" role="button" tabindex="0">
+              <div class="stat-top">
+                <span>网站数量</span>
+                <div class="stat-service">
+                  <span class="service-state" data-service-state="nginx">未运行</span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-label="启动 Nginx" title="启动 Nginx" data-service-toggle="nginx"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div id="stat-sites" class="stat-value">-</div>
+              <div class="stat-foot">Nginx 站点配置</div>
+            </div>
+            <div class="stat-card" data-goto="mysql" role="button" tabindex="0">
+              <div class="stat-top">
+                <span>MySQL 数据库</span>
+                <div class="stat-service">
+                  <span class="service-state" data-service-state="mysql">未运行</span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-label="启动 MySQL" title="启动 MySQL" data-service-toggle="mysql"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div id="stat-mysql" class="stat-value">-</div>
+              <div class="stat-foot">连接后可查看数据表</div>
+            </div>
+            <div class="stat-card" data-goto="php" role="button" tabindex="0">
+              <div class="stat-top">
+                <span>PHP 版本</span>
+                <div class="stat-service">
+                  <span class="service-state" data-service-state="php">内置</span>
+                  <button class="switch" type="button" role="switch" aria-checked="true" aria-label="PHP 随软件内置，无需启停" title="PHP 随软件内置，无需启停" disabled data-service-toggle="php"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div id="stat-php" class="stat-value">-</div>
+              <div class="stat-foot">CLI 版本切换</div>
+            </div>
+            <div class="stat-card" data-goto="redis" role="button" tabindex="0">
+              <div class="stat-top">
+                <span>Redis 键数量</span>
+                <div class="stat-service">
+                  <span class="service-state" data-service-state="redis">未运行</span>
+                  <button class="switch" type="button" role="switch" aria-checked="false" aria-label="启动 Redis" title="启动 Redis" data-service-toggle="redis"><span class="switch-thumb"></span></button>
+                </div>
+              </div>
+              <div id="stat-redis" class="stat-value">-</div>
+              <div class="stat-foot">当前数据库键值统计</div>
+            </div>
+          </div>
+
+          <div class="dashboard-grid">
+            <div class="panel">
+              <div class="panel-head"><h2>环境状态</h2><span class="muted small">实时检测</span></div>
+              <div id="env-status" class="status-list"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><h2>快速开始</h2></div>
+              <ol class="steps">
+                <li>打开总览卡片右上角的开关，启动 Nginx、MySQL 和 Redis</li>
+                <li>在「网站管理」中创建站点并自动生成 Nginx 配置</li>
+                <li>在「MySQL 管理」中执行 SQL、管理数据表和导入导出</li>
+                <li>在「PHP 管理」中切换内置 PHP 版本并修改配置</li>
+              </ol>
+            </div>
+          </div>
+        </section>
+
+        <!-- 网站管理 -->
+        <section class="view hidden" data-view="sites">
+          <div class="page-heading">
+            <div>
+              <h1>网站管理</h1>
+              <p class="muted">管理站点与 Nginx 虚拟主机配置，支持常见框架预设</p>
+            </div>
+            <div class="heading-actions">
+              <button id="nginx-test" class="btn btn-secondary" type="button">检查配置</button>
+              <button id="nginx-reload" class="btn btn-secondary" type="button">重载 Nginx</button>
+              <button id="site-add" class="btn btn-primary" type="button">新建站点</button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="toolbar">
+              <input id="site-search" class="search-input" type="text" placeholder="搜索站点名称 / 域名 / 目录" />
+              <select id="site-framework-filter" class="select">
+                <option value="">全部框架</option>
+              </select>
+              <button id="site-refresh" class="btn btn-ghost" type="button">刷新列表</button>
+            </div>
+            <div id="site-list" class="table-wrap"></div>
+          </div>
+        </section>
+
+        <!-- MySQL 管理 -->
+        <section class="view hidden" data-view="mysql">
+          <div class="page-heading">
+            <div>
+              <h1>MySQL 管理</h1>
+              <p class="muted">数据库与表管理、SQL 执行、数据导入导出</p>
+            </div>
+            <div class="heading-actions">
+              <button id="mysql-refresh" class="btn btn-secondary" type="button">刷新元数据</button>
+            </div>
+          </div>
+
+          <div class="panel config-panel">
+            <div class="panel-head"><h2>连接配置</h2><span id="mysql-connection-status" class="muted small">未连接</span></div>
+            <div class="form-grid six">
+              <label class="field"><span>主机</span><input id="mysql-host" type="text" /></label>
+              <label class="field"><span>端口</span><input id="mysql-port" type="number" /></label>
+              <label class="field"><span>用户名</span><input id="mysql-user" type="text" /></label>
+              <label class="field"><span>密码</span><input id="mysql-password" type="password" /></label>
+              <label class="field"><span>mysql 路径</span><input id="mysql-executable" type="text" /></label>
+              <label class="field"><span>mysqldump 路径</span><input id="mysql-dump-executable" type="text" /></label>
+            </div>
+            <div class="panel-actions">
+              <button id="mysql-save-config" class="btn btn-primary" type="button">保存配置</button>
+              <button id="mysql-test" class="btn btn-secondary" type="button">测试连接</button>
+            </div>
+          </div>
+
+          <div class="mysql-layout">
+            <div class="panel side-panel">
+              <div class="panel-head"><h2>数据库</h2><button id="db-add" class="text-btn" type="button">新建</button></div>
+              <div id="database-list" class="list-box"></div>
+              <div class="panel-head spaced"><h2>数据表</h2><button id="table-add" class="text-btn" type="button">新建</button></div>
+              <div id="table-list" class="list-box"></div>
+              <div id="mysql-results-info" class="muted small box-note">选择数据库后可管理表</div>
+            </div>
+
+            <div class="panel sql-panel">
+              <div class="panel-head">
+                <h2>SQL 执行</h2>
+                <div id="mysql-current-db" class="badge">未选择数据库</div>
+              </div>
+              <textarea id="sql-editor" class="code-editor" spellcheck="false" placeholder="SELECT * FROM your_table LIMIT 20;"></textarea>
+              <div class="panel-actions">
+                <button id="sql-run" class="btn btn-primary" type="button">执行 SQL</button>
+                <button id="sql-clear" class="btn btn-ghost" type="button">清空</button>
+              </div>
+              <div class="result-head"><h2>结果</h2><span id="sql-summary" class="muted small"></span></div>
+              <div id="sql-result" class="table-wrap result-wrap"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>数据导入 / 导出</h2></div>
+            <div class="transfer-grid">
+              <div class="transfer-item">
+                <h3>导入 SQL</h3>
+                <p class="muted small">将 .sql 文件导入当前选中的数据库</p>
+                <div class="inline-form">
+                  <input id="import-file" type="text" placeholder="选择 SQL 文件" />
+                  <button id="import-choose" class="btn btn-secondary" type="button">选择</button>
+                  <button id="import-run" class="btn btn-primary" type="button">导入</button>
+                </div>
+              </div>
+              <div class="transfer-item">
+                <h3>导出 SQL</h3>
+                <p class="muted small">导出当前数据库，或选择“全部数据库”</p>
+                <div class="inline-form">
+                  <input id="export-file" type="text" placeholder="导出文件路径" />
+                  <button id="export-choose" class="btn btn-secondary" type="button">另存为</button>
+                  <button id="export-run" class="btn btn-primary" type="button">导出</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- PHP 管理 -->
+        <section class="view hidden" data-view="php">
+          <div class="page-heading">
+            <div>
+              <h1>PHP 管理</h1>
+              <p class="muted">管理 PHP 版本、配置与命令行 CLI 切换</p>
+            </div>
+            <div class="heading-actions">
+              <button id="php-terminal" class="btn btn-secondary" type="button">打开 CLI 终端</button>
+              <button id="php-add" class="btn btn-primary" type="button">添加版本</button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>当前 CLI 版本</h2></div>
+            <div id="php-active" class="active-box"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>版本列表</h2><span class="muted small">可添加多个 php.exe 路径</span></div>
+            <div id="php-version-list" class="version-grid"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>php.ini 配置</h2>
+              <span id="php-ini-path" class="muted small"></span>
+            </div>
+            <textarea id="php-ini-editor" class="code-editor ini-editor" spellcheck="false" placeholder="尚无 php.ini 内容，可直接编辑并保存"></textarea>
+            <div class="panel-actions">
+              <button id="php-ini-save" class="btn btn-primary" type="button">保存配置</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Redis 管理 -->
+        <section class="view hidden" data-view="redis">
+          <div class="page-heading">
+            <div>
+              <h1>Redis 管理</h1>
+              <p class="muted">键值搜索、内容查看、基础写入与统计</p>
+            </div>
+            <div class="heading-actions">
+              <button id="redis-refresh" class="btn btn-secondary" type="button">刷新统计</button>
+              <button id="redis-add" class="btn btn-primary" type="button">新增键值</button>
+            </div>
+          </div>
+
+          <div class="panel config-panel">
+            <div class="panel-head"><h2>连接配置</h2><span id="redis-connection-status" class="muted small">未连接</span></div>
+            <div class="form-grid five">
+              <label class="field"><span>主机</span><input id="redis-host" type="text" /></label>
+              <label class="field"><span>端口</span><input id="redis-port" type="number" /></label>
+              <label class="field"><span>密码</span><input id="redis-password" type="password" /></label>
+              <label class="field"><span>数据库</span><input id="redis-database" type="number" /></label>
+              <label class="field"><span>redis-cli 路径</span><input id="redis-executable" type="text" /></label>
+            </div>
+            <div class="panel-actions">
+              <button id="redis-save-config" class="btn btn-primary" type="button">保存配置</button>
+              <button id="redis-test" class="btn btn-secondary" type="button">测试连接</button>
+            </div>
+          </div>
+
+          <div id="redis-stats" class="mini-stat-grid"></div>
+
+          <div class="redis-layout">
+            <div class="panel side-panel">
+              <div class="panel-head"><h2>键列表</h2><span id="redis-key-count" class="muted small">0</span></div>
+              <div class="inline-form compact">
+                <input id="redis-pattern" type="text" placeholder="匹配模式，例如 cache:*" />
+                <button id="redis-search" class="btn btn-primary" type="button">搜索</button>
+              </div>
+              <div id="redis-key-list" class="list-box key-list"></div>
+            </div>
+            <div class="panel detail-panel">
+              <div class="panel-head"><h2>键值详情</h2><button id="redis-delete" class="btn btn-ghost danger" type="button">删除当前键</button></div>
+              <div id="redis-detail" class="detail-box"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-host" class="toast-host"></div>
+  <div id="modal-root"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

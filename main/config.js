@@ -1,0 +1,340 @@
+const fs = require('fs');
+const path = require('path');
+
+const CONFIG_VERSION = 2;
+
+function ensureDir(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+function toUnixPath(value) {
+  return String(value || '').replace(/\\/g, '/').replace(/\/$/, '');
+}
+
+function runtimeRoot() {
+  const packaged = process.resourcesPath ? path.join(process.resourcesPath, 'runtime') : '';
+  if (packaged && fs.existsSync(packaged)) return packaged;
+  return path.join(__dirname, '..', 'runtime');
+}
+
+function bundled(...segments) {
+  const target = path.join(runtimeRoot(), ...segments);
+  return fs.existsSync(target) ? target : '';
+}
+
+function bundledExecutable(fallback, ...candidates) {
+  for (const segments of candidates) {
+    const parts = Array.isArray(segments) ? segments : [segments];
+    const target = path.join(runtimeRoot(), ...parts);
+    if (fs.existsSync(target)) return target;
+  }
+  return fallback;
+}
+
+function runtimeInfo() {
+  const root = runtimeRoot();
+  return {
+    root,
+    available: fs.existsSync(root),
+    nginx: {
+      root: bundled('nginx') || path.join(root, 'nginx'),
+      executable: bundledExecutable('nginx', ['nginx', 'nginx.exe']),
+      version: '1.30.8'
+    },
+    mysql: {
+      root: bundled('mysql') || path.join(root, 'mysql'),
+      executable: bundledExecutable('mysql', ['mysql', 'bin', 'mysql.exe']),
+      dumpExecutable: bundledExecutable('mysqldump', ['mysql', 'bin', 'mysqldump.exe']),
+      serverExecutable: bundledExecutable('mysqld', ['mysql', 'bin', 'mysqld.exe']),
+      adminExecutable: bundledExecutable('mysqladmin', ['mysql', 'bin', 'mysqladmin.exe']),
+      version: '8.4.13'
+    },
+    php: [
+      {
+        id: 'php-8.3',
+        name: 'PHP 8.3.37（内置）',
+        phpPath: bundledExecutable('php', ['php', '8.3', 'php.exe']),
+        iniPathTemplate: 'php-8.3.ini',
+        version: '8.3.37'
+      },
+      {
+        id: 'php-8.4',
+        name: 'PHP 8.4.28（内置）',
+        phpPath: bundledExecutable('php', ['php', '8.4', 'php.exe']),
+        iniPathTemplate: 'php-8.4.ini',
+        version: '8.4.28'
+      }
+    ],
+    redis: {
+      root: bundled('redis') || path.join(root, 'redis'),
+      executable: bundledExecutable('redis-cli', ['redis', 'redis-cli.exe']),
+      serverExecutable: bundledExecutable('redis-server', ['redis', 'redis-server.exe']),
+      version: '8.12.1'
+    }
+  };
+}
+
+function defaultConfig(rootDir) {
+  const runtime = runtimeInfo();
+  return {
+    version: CONFIG_VERSION,
+    rootDir,
+    theme: 'dark',
+    autoStartServices: true,
+    nginx: {
+      executable: runtime.nginx.executable,
+      vhostDir: path.join(rootDir, 'nginx', 'vhost'),
+      reloadEnabled: false
+    },
+    mysql: {
+      host: '127.0.0.1',
+      port: 3306,
+      user: 'root',
+      password: '',
+      database: '',
+      executable: runtime.mysql.executable,
+      dumpExecutable: runtime.mysql.dumpExecutable
+    },
+    php: {
+      activeVersionId: 'php-8.4',
+      versions: runtime.php.map((item) => ({
+        id: item.id,
+        name: item.name,
+        phpPath: item.phpPath,
+        iniPath: path.join(rootDir, 'php', item.iniPathTemplate)
+      }))
+    },
+    redis: {
+      host: '127.0.0.1',
+      port: 6379,
+      password: '',
+      database: 0,
+      executable: runtime.redis.executable
+    }
+  };
+}
+
+function mergeDefaults(config, rootDir) {
+  const base = defaultConfig(rootDir);
+  const seedBuiltin = Number(config.version || 1) < CONFIG_VERSION ||
+    !Array.isArray(config.php?.versions) ||
+    config.php.versions.length === 0;
+
+  return {
+    ...base,
+    ...config,
+    version: CONFIG_VERSION,
+    rootDir,
+    nginx: {
+      ...base.nginx,
+      ...(config.nginx || {}),
+      ...(seedBuiltin ? { executable: base.nginx.executable } : {})
+    },
+    mysql: {
+      ...base.mysql,
+      ...(config.mysql || {}),
+      ...(seedBuiltin
+        ? { executable: base.mysql.executable, dumpExecutable: base.mysql.dumpExecutable }
+        : {})
+    },
+    php: {
+      ...base.php,
+      ...(config.php || {}),
+      ...(seedBuiltin
+        ? { activeVersionId: base.php.activeVersionId, versions: base.php.versions }
+        : { versions: config.php.versions })
+    },
+    redis: {
+      ...base.redis,
+      ...(config.redis || {}),
+      ...(seedBuiltin ? { executable: base.redis.executable } : {})
+    }
+  };
+}
+
+function configPath(rootDir) {
+  return path.join(rootDir, 'config', 'app.json');
+}
+
+function writeNginxConf(rootDir) {
+  const runtime = runtimeInfo();
+  const mimeTypes = path.join(runtime.nginx.root, 'conf', 'mime.types');
+  const content = `worker_processes 1;
+error_log "${toUnixPath(path.join(rootDir, 'logs', 'nginx-error.log'))}";
+pid "${toUnixPath(path.join(rootDir, 'nginx', 'nginx.pid'))}";
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    include "${toUnixPath(mimeTypes)}";
+    default_type application/octet-stream;
+
+    access_log "${toUnixPath(path.join(rootDir, 'logs', 'nginx-access.log'))}";
+    sendfile on;
+    keepalive_timeout 65;
+
+    client_body_temp_path "${toUnixPath(path.join(rootDir, 'nginx', 'temp', 'client_body'))}";
+    proxy_temp_path "${toUnixPath(path.join(rootDir, 'nginx', 'temp', 'proxy'))}";
+    fastcgi_temp_path "${toUnixPath(path.join(rootDir, 'nginx', 'temp', 'fastcgi'))}";
+    uwsgi_temp_path "${toUnixPath(path.join(rootDir, 'nginx', 'temp', 'uwsgi'))}";
+    scgi_temp_path "${toUnixPath(path.join(rootDir, 'nginx', 'temp', 'scgi'))}";
+
+    include "${toUnixPath(path.join(rootDir, 'nginx', 'vhost', '*.conf'))}";
+}
+`;
+  fs.writeFileSync(path.join(rootDir, 'nginx', 'nginx.conf'), content, 'utf8');
+}
+
+function writeRedisConf(rootDir) {
+  const content = `bind 127.0.0.1
+protected-mode yes
+port 6379
+dir "${toUnixPath(path.join(rootDir, 'redis', 'data'))}"
+dbfilename dump.rdb
+appendonly yes
+appendfilename "appendonly.aof"
+logfile "${toUnixPath(path.join(rootDir, 'logs', 'redis.log'))}"
+pidfile "${toUnixPath(path.join(rootDir, 'redis', 'redis.pid'))}"
+`;
+  fs.writeFileSync(path.join(rootDir, 'redis', 'redis.conf'), content, 'utf8');
+}
+
+function writeMysqlConf(rootDir) {
+  const content = `[mysqld]
+datadir="${path.join(rootDir, 'mysql', 'data')}"
+port=3306
+bind-address=127.0.0.1
+socket="${path.join(rootDir, 'mysql', 'mysql.sock')}"
+pid-file="${path.join(rootDir, 'mysql', 'mysql.pid')}"
+log-error="${path.join(rootDir, 'logs', 'mysql-error.log')}"
+character-set-server=utf8mb4
+collation-server=utf8mb4_unicode_ci
+sql_mode=STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION
+
+[client]
+default-character-set=utf8mb4
+`;
+  fs.writeFileSync(path.join(rootDir, 'mysql', 'my.ini'), content, 'utf8');
+}
+
+function preparePhpIni(version, rootDir) {
+  const runtime = runtimeInfo();
+  const target = path.join(rootDir, 'php', version.iniPathTemplate);
+  if (fs.existsSync(target)) return;
+  const source = path.join(runtime.root, 'php', version.id.replace('php-', ''), 'php.ini-development');
+  if (!fs.existsSync(source)) return;
+  let content = fs.readFileSync(source, 'utf8');
+  const phpDir = path.join(runtime.root, 'php', version.id.replace('php-', ''));
+  content = content.replace(/^\s*;?\s*extension_dir\s*=.*$/m, `extension_dir = "${toUnixPath(path.join(phpDir, 'ext'))}"`);
+  content = content.replace(/^;\s*extension=(mysqli|pdo_mysql|mbstring|curl|openssl|intl)\b/gm, 'extension=$1');
+  content = content.replace(/^\s*;?\s*date\.timezone\s*=.*$/m, 'date.timezone = Asia/Shanghai');
+  content = content.replace(/^\s*;?\s*session\.save_path\s*=.*$/m, `session.save_path = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);
+  content = content.replace(/^\s*;?\s*upload_tmp_dir\s*=.*$/m, `upload_tmp_dir = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);
+  fs.writeFileSync(target, content, 'utf8');
+}
+
+function ensureStructure(rootDir) {
+  const dirs = [
+    rootDir,
+    path.join(rootDir, 'config'),
+    path.join(rootDir, 'sites'),
+    path.join(rootDir, 'mysql', 'exports'),
+    path.join(rootDir, 'mysql', 'imports'),
+    path.join(rootDir, 'mysql', 'data'),
+    path.join(rootDir, 'php', 'bin'),
+    path.join(rootDir, 'php', 'temp'),
+    path.join(rootDir, 'redis', 'data'),
+    path.join(rootDir, 'nginx', 'vhost'),
+    path.join(rootDir, 'nginx', 'temp', 'client_body'),
+    path.join(rootDir, 'nginx', 'temp', 'proxy'),
+    path.join(rootDir, 'nginx', 'temp', 'fastcgi'),
+    path.join(rootDir, 'nginx', 'temp', 'uwsgi'),
+    path.join(rootDir, 'nginx', 'temp', 'scgi'),
+    path.join(rootDir, 'logs')
+  ];
+  dirs.forEach(ensureDir);
+
+  const runtime = runtimeInfo();
+  runtime.php.forEach((version) => preparePhpIni(version, rootDir));
+  if (!fs.existsSync(path.join(rootDir, 'nginx', 'nginx.conf'))) writeNginxConf(rootDir);
+  if (!fs.existsSync(path.join(rootDir, 'redis', 'redis.conf'))) writeRedisConf(rootDir);
+  if (!fs.existsSync(path.join(rootDir, 'mysql', 'my.ini'))) writeMysqlConf(rootDir);
+}
+
+function readConfig(rootDir) {
+  ensureStructure(rootDir);
+  const file = configPath(rootDir);
+  if (!fs.existsSync(file)) {
+    const config = defaultConfig(rootDir);
+    writeConfig(rootDir, config);
+    return config;
+  }
+  try {
+    return mergeDefaults(JSON.parse(fs.readFileSync(file, 'utf8')), rootDir);
+  } catch (error) {
+    throw new Error(`配置文件读取失败：${error.message}`);
+  }
+}
+
+function writeConfig(rootDir, config) {
+  ensureStructure(rootDir);
+  const normalized = mergeDefaults(config, rootDir);
+  fs.writeFileSync(configPath(rootDir), JSON.stringify(normalized, null, 2), 'utf8');
+  return normalized;
+}
+
+function updateConfig(rootDir, patch) {
+  const current = readConfig(rootDir);
+  const next = {
+    ...current,
+    ...patch,
+    nginx: { ...current.nginx, ...(patch.nginx || {}) },
+    mysql: { ...current.mysql, ...(patch.mysql || {}) },
+    php: { ...current.php, ...(patch.php || {}) },
+    redis: { ...current.redis, ...(patch.redis || {}) }
+  };
+  return writeConfig(rootDir, next);
+}
+
+function sitesPath(rootDir) {
+  return path.join(rootDir, 'sites', 'sites.json');
+}
+
+function readSites(rootDir) {
+  ensureStructure(rootDir);
+  const file = sitesPath(rootDir);
+  if (!fs.existsSync(file)) {
+    fs.writeFileSync(file, '[]', 'utf8');
+    return [];
+  }
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(data) ? data : [];
+  } catch (error) {
+    throw new Error(`站点配置读取失败：${error.message}`);
+  }
+}
+
+function writeSites(rootDir, sites) {
+  ensureStructure(rootDir);
+  fs.writeFileSync(sitesPath(rootDir), JSON.stringify(sites, null, 2), 'utf8');
+}
+
+module.exports = {
+  CONFIG_VERSION,
+  ensureDir,
+  defaultConfig,
+  configPath,
+  ensureStructure,
+  readConfig,
+  writeConfig,
+  updateConfig,
+  readSites,
+  writeSites,
+  runtimeRoot,
+  runtimeInfo,
+  bundled,
+  bundledExecutable
+};

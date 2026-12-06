@@ -1,0 +1,17 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+async function invoke(channel, payload) {
+  try {
+    const data = await ipcRenderer.invoke(channel, payload);
+    return { ok: true, data };
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error) };
+  }
+}
+
+contextBridge.exposeInMainWorld('stackdesk', {
+  call: (channel, payload) => invoke(channel, payload),
+  onWindowMaximized: (callback) => {
+    ipcRenderer.on('window:maximized', (event, value) => callback(value));
+  }
+});

@@ -1,0 +1,950 @@
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const { spawn } = require('child_process');
+const configStore = require('./config');
+
+const MAX_BUFFER = 20 * 1024 * 1024;
+
+function uid(prefix = 'id') {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function runCommand(command, args = [], options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd: options.cwd || process.cwd(),
+      env: { ...process.env, ...(options.env || {}) },
+      shell: false,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+
+    const stdout = [];
+    const stderr = [];
+    let settled = false;
+    let timer = null;
+
+    const finish = (error, result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(result);
+    };
+
+    child.stdout.on('data', (chunk) => stdout.push(Buffer.from(chunk)));
+    child.stderr.on('data', (chunk) => stderr.push(Buffer.from(chunk)));
+
+    child.on('error', (error) => {
+      finish(new Error(`无法执行 ${command}：${error.message}。请检查命令路径或 PATH 配置。`));
+    });
+
+    child.on('close', (code) => {
+      finish(null, {
+        code,
+        stdout: Buffer.concat(stdout),
+        stderr: Buffer.concat(stderr)
+      });
+    });
+
+    if (options.timeout) {
+      timer = setTimeout(() => {
+        child.kill();
+        finish(new Error(`${command} 执行超时（${options.timeout / 1000} 秒）`));
+      }, options.timeout);
+    }
+
+    if (options.stdin !== undefined && options.stdin !== null) {
+      child.stdin.write(options.stdin);
+    }
+    child.stdin.end();
+  });
+}
+
+async function runText(command, args = [], options = {}) {
+  const result = await runCommand(command, args, options);
+  const stdout = result.stdout.toString('utf8');
+  const stderr = result.stderr.toString('utf8');
+  if (result.code !== 0) {
+    throw new Error(stderr.trim() || stdout.trim() || `${command} 退出码 ${result.code}`);
+  }
+  return { stdout, stderr, code: result.code };
+}
+
+function parseBatchTable(text) {
+  const lines = text.replace(/\r\n/g, '\n').split('\n').filter((line) => line.length > 0);
+  if (!lines.length) return { columns: [], rows: [], message: '执行成功（无返回数据）' };
+  const columns = lines[0].split('\t');
+  const rows = lines.slice(1).map((line) => line.split('\t'));
+  return { columns, rows, message: `${rows.length} 行结果` };
+}
+
+function parseSingleColumn(text) {
+  return text
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function safeFileName(value) {
+  return String(value || 'item').replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 80);
+}
+
+function quoteIdentifier(value) {
+  if (!/^[A-Za-z0-9_$]+$/.test(String(value))) {
+    throw new Error('名称只能包含字母、数字、下划线和美元符号');
+  }
+  return `\`${value}\``;
+}
+
+/* ------------------------------ MySQL ------------------------------ */
+
+function mysqlEnv(config) {
+  return config.password ? { MYSQL_PWD: String(config.password) } : {};
+}
+
+function mysqlBaseArgs(config) {
+  return [
+    '--host', String(config.host || '127.0.0.1'),
+    '--port', String(config.port || 3306),
+    '--user', String(config.user || 'root'),
+    '--default-character-set=utf8mb4',
+    '--batch',
+    '--raw'
+  ];
+}
+
+async function mysqlExecute(rootDir, sql, database, patch) {
+  const config = patch
+    ? configStore.updateConfig(rootDir, { mysql: patch }).mysql
+    : configStore.readConfig(rootDir).mysql;
+  const args = [...mysqlBaseArgs(config)];
+  if (database) args.push(database);
+  args.push('--execute', sql);
+  const { stdout, stderr } = await runText(config.executable || 'mysql', args, {
+    env: mysqlEnv(config),
+    timeout: 60000,
+    cwd: rootDir
+  });
+  return { stdout, stderr };
+}
+
+async function mysqlQuery(rootDir, sql, database, patch) {
+  const { stdout } = await mysqlExecute(rootDir, sql, database, patch);
+  return parseBatchTable(stdout);
+}
+
+async function listDatabases(rootDir, patch) {
+  const result = await mysqlQuery(rootDir, 'SHOW DATABASES', '', patch);
+  return result.rows.map((row) => row[0]).filter(Boolean);
+}
+
+async function listTables(rootDir, database, patch) {
+  if (!database) return [];
+  const result = await mysqlQuery(rootDir, 'SHOW TABLES', database, patch);
+  return result.rows.map((row) => row[0]).filter(Boolean);
+}
+
+async function describeTable(rootDir, database, table, patch) {
+  if (!database || !table) return { columns: [], rows: [] };
+  return mysqlQuery(rootDir, `DESCRIBE ${quoteIdentifier(table)}`, database, patch);
+}
+
+async function importSql(rootDir, filePath, database, patch) {
+  const config = patch
+    ? configStore.updateConfig(rootDir, { mysql: patch }).mysql
+    : configStore.readConfig(rootDir).mysql;
+  if (!fs.existsSync(filePath)) throw new Error('SQL 文件不存在');
+  if (!database) throw new Error('请先选择要导入的数据库');
+  const args = [...mysqlBaseArgs(config), database];
+  const content = fs.readFileSync(filePath);
+  await runText(config.executable || 'mysql', args, {
+    env: mysqlEnv(config),
+    stdin: content,
+    timeout: 10 * 60 * 1000,
+    cwd: rootDir
+  });
+  return { filePath, database, size: content.length };
+}
+
+async function exportSql(rootDir, outputPath, database, patch) {
+  const config = patch
+    ? configStore.updateConfig(rootDir, { mysql: patch }).mysql
+    : configStore.readConfig(rootDir).mysql;
+  const args = [
+    '--host', String(config.host || '127.0.0.1'),
+    '--port', String(config.port || 3306),
+    '--user', String(config.user || 'root'),
+    '--default-character-set=utf8mb4'
+  ];
+  if (database === '__ALL__') args.push('--all-databases');
+  else {
+    if (!database) throw new Error('请选择要导出的数据库');
+    args.push('--databases', database);
+  }
+  const { stdout } = await runText(config.dumpExecutable || 'mysqldump', args, {
+    env: mysqlEnv(config),
+    timeout: 10 * 60 * 1000,
+    cwd: rootDir
+  });
+  const target = path.isAbsolute(outputPath)
+    ? outputPath
+    : path.join(rootDir, 'mysql', 'exports', safeFileName(path.basename(outputPath)));
+  configStore.ensureDir(path.dirname(target));
+  fs.writeFileSync(target, stdout, 'utf8');
+  return { outputPath: target, size: Buffer.byteLength(stdout, 'utf8') };
+}
+
+/* ------------------------------ Redis ------------------------------ */
+
+function redisEnv(config) {
+  return config.password ? { REDISCLI_AUTH: String(config.password) } : {};
+}
+
+function redisArgs(config, commandArgs) {
+  return [
+    '-h', String(config.host || '127.0.0.1'),
+    '-p', String(config.port || 6379),
+    '-n', String(config.database || 0),
+    '--raw',
+    ...commandArgs
+  ];
+}
+
+async function redisCommand(rootDir, commandArgs, patch, timeout = 30000) {
+  const config = patch
+    ? configStore.updateConfig(rootDir, { redis: patch }).redis
+    : configStore.readConfig(rootDir).redis;
+  const { stdout } = await runText(config.executable || 'redis-cli', redisArgs(config, commandArgs), {
+    env: redisEnv(config),
+    timeout,
+    cwd: rootDir
+  });
+  return stdout.replace(/\r\n/g, '\n');
+}
+
+function splitLines(text) {
+  return text.split('\n').map((line) => line.trimEnd()).filter((line) => line.length > 0);
+}
+
+function parseInfo(text) {
+  const result = {};
+  splitLines(text).forEach((line) => {
+    if (line.startsWith('#') || !line.includes(':')) return;
+    const index = line.indexOf(':');
+    result[line.slice(0, index)] = line.slice(index + 1);
+  });
+  return result;
+}
+
+async function redisKeys(rootDir, pattern = '*', patch) {
+  const output = await redisCommand(rootDir, ['--scan', '--pattern', pattern || '*'], patch);
+  return splitLines(output);
+}
+
+async function redisKeyDetail(rootDir, key, patch) {
+  if (!key) throw new Error('请输入键名');
+  const type = (await redisCommand(rootDir, ['TYPE', key], patch)).trim() || 'none';
+  const ttlRaw = (await redisCommand(rootDir, ['TTL', key], patch)).trim();
+  const ttl = Number(ttlRaw);
+  let value = '';
+  let entries = [];
+
+  if (type === 'string') {
+    value = await redisCommand(rootDir, ['GET', key], patch);
+  } else if (type === 'hash') {
+    const lines = splitLines(await redisCommand(rootDir, ['HGETALL', key], patch));
+    entries = [];
+    for (let i = 0; i < lines.length; i += 2) {
+      entries.push({ field: lines[i], value: lines[i + 1] ?? '' });
+    }
+  } else if (type === 'list') {
+    value = splitLines(await redisCommand(rootDir, ['LRANGE', key, '0', '-1'], patch)).join('\n');
+  } else if (type === 'set') {
+    value = splitLines(await redisCommand(rootDir, ['SMEMBERS', key], patch)).join('\n');
+  } else if (type === 'zset') {
+    const lines = splitLines(await redisCommand(rootDir, ['ZRANGE', key, '0', '-1', 'WITHSCORES'], patch));
+    entries = [];
+    for (let i = 0; i < lines.length; i += 2) {
+      entries.push({ field: lines[i], value: lines[i + 1] ?? '' });
+    }
+  }
+
+  return { key, type, ttl: Number.isFinite(ttl) ? ttl : -2, value, entries };
+}
+
+async function redisStats(rootDir, patch) {
+  const [sizeText, infoText, keyspaceText] = await Promise.all([
+    redisCommand(rootDir, ['DBSIZE'], patch),
+    redisCommand(rootDir, ['INFO'], patch),
+    redisCommand(rootDir, ['INFO', 'keyspace'], patch)
+  ]);
+  const info = parseInfo(infoText);
+  const keyspace = parseInfo(keyspaceText);
+  return {
+    keys: Number(sizeText.trim()) || 0,
+    memory: info.used_memory_human || '-',
+    clients: Number(info.connected_clients) || 0,
+    uptime: Number(info.uptime_in_seconds) || 0,
+    version: info.redis_version || '-',
+    keyspace: Object.entries(keyspace)
+      .filter(([key]) => key.startsWith('db'))
+      .map(([key, raw]) => {
+        const values = {};
+        raw.split(',').forEach((part) => {
+          const [name, val] = part.split('=');
+          values[name] = val;
+        });
+        return { db: key, keys: Number(values.keys) || 0, expires: Number(values.expires) || 0 };
+      })
+  };
+}
+
+async function redisSet(rootDir, key, type, value, field, patch) {
+  if (!key) throw new Error('请输入键名');
+  let args;
+  if (type === 'hash') {
+    if (!field) throw new Error('Hash 类型需要填写字段名');
+    args = ['HSET', key, field, value ?? ''];
+  } else if (type === 'list') {
+    args = ['RPUSH', key, value ?? ''];
+  } else if (type === 'set') {
+    args = ['SADD', key, value ?? ''];
+  } else {
+    args = ['SET', key, value ?? ''];
+  }
+  await redisCommand(rootDir, args, patch);
+  return { key, type };
+}
+
+/* ------------------------------ Nginx 站点 ------------------------------ */
+
+const FRAMEWORKS = {
+  static: { label: '静态网站', description: 'HTML / CSS / JS 纯静态站点' },
+  spa: { label: 'Vue / React SPA', description: '前端单页应用，刷新回退 index.html' },
+  laravel: { label: 'Laravel', description: 'PHP Laravel，入口 public/index.php' },
+  thinkphp: { label: 'ThinkPHP', description: 'PHP ThinkPHP，入口 public/index.php' },
+  wordpress: { label: 'WordPress', description: 'PHP WordPress，伪静态配置' },
+  proxy: { label: '反向代理', description: '代理到本地 Node / Python 等服务' }
+};
+
+function toUnixPath(value) {
+  return String(value || '').replace(/\\/g, '/').replace(/\/$/, '');
+}
+
+function phpLocation() {
+  return `
+    location ~ \\.php$ {
+        fastcgi_pass 127.0.0.1:9000;
+        fastcgi_index index.php;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+    }`;
+}
+
+function generateVhost(site) {
+  const root = toUnixPath(site.root);
+  const domain = site.domain || 'localhost';
+  const port = site.port || 80;
+  let body = '';
+
+  if (site.framework === 'spa') {
+    body = `    location / {\n        try_files $uri $uri/ /index.html;\n    }`;
+  } else if (site.framework === 'laravel' || site.framework === 'thinkphp') {
+    body = `    location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }${phpLocation()}`;
+  } else if (site.framework === 'wordpress') {
+    body = `    location / {\n        try_files $uri $uri/ /index.php?$args;\n    }${phpLocation()}`;
+  } else if (site.framework === 'proxy') {
+    body = `    location / {\n        proxy_pass ${site.proxyTarget || 'http://127.0.0.1:3000'};\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n    }`;
+  } else {
+    body = `    location / {\n        try_files $uri $uri/ =404;\n    }`;
+  }
+
+  const docRoot = ['laravel', 'thinkphp'].includes(site.framework) ? `${root}/public` : root;
+
+  return `# ${site.name || 'site'} - ${FRAMEWORKS[site.framework]?.label || '自定义'}
+# 由 PHP集成开发环境 生成，可直接在下方修改
+server {
+    listen ${port};
+    server_name ${domain};
+    root "${docRoot}";
+    index index.html index.htm index.php;
+
+${body}
+}
+`;
+}
+
+function siteFileName(site) {
+  return `${safeFileName(site.name || 'site')}_${safeFileName(site.id || 'site')}.conf`;
+}
+
+function writeSiteVhost(rootDir, config, site) {
+  const vhostDir = config.nginx.vhostDir || path.join(rootDir, 'nginx', 'vhost');
+  configStore.ensureDir(vhostDir);
+  const fileName = site.vhostFile || siteFileName(site);
+  const enabledPath = path.join(vhostDir, fileName);
+  const disabledPath = `${enabledPath}.disabled`;
+  [enabledPath, disabledPath].forEach((file) => {
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+  });
+  const content = site.customConfig && site.customConfig.trim() ? site.customConfig : generateVhost(site);
+  fs.writeFileSync(site.enabled === false ? disabledPath : enabledPath, content, 'utf8');
+  return { fileName, enabled: site.enabled !== false };
+}
+
+function removeSiteVhost(rootDir, config, site) {
+  const vhostDir = config.nginx.vhostDir || path.join(rootDir, 'nginx', 'vhost');
+  const fileName = site.vhostFile || siteFileName(site);
+  [path.join(vhostDir, fileName), `${path.join(vhostDir, fileName)}.disabled`].forEach((file) => {
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+  });
+}
+
+function normalizeSite(input, existing) {
+  const site = {
+    ...(existing || {}),
+    ...input,
+    id: existing?.id || input.id || uid('site'),
+    name: String(input.name || existing?.name || '').trim(),
+    domain: String(input.domain || existing?.domain || 'localhost').trim(),
+    port: Number(input.port || existing?.port || 80),
+    root: String(input.root || existing?.root || '').trim(),
+    framework: input.framework || existing?.framework || 'static',
+    proxyTarget: String(input.proxyTarget || existing?.proxyTarget || '').trim(),
+    phpVersion: input.phpVersion || existing?.phpVersion || '',
+    enabled: input.enabled === undefined ? existing?.enabled !== false : Boolean(input.enabled),
+    customConfig: input.customConfig === undefined ? existing?.customConfig || '' : input.customConfig,
+    notes: String(input.notes || existing?.notes || '').trim(),
+    updatedAt: new Date().toISOString()
+  };
+  if (!site.name) throw new Error('请填写站点名称');
+  if (!site.root) throw new Error('请填写网站根目录');
+  if (!Number.isFinite(site.port) || site.port < 1 || site.port > 65535) throw new Error('端口不合法');
+  if (!FRAMEWORKS[site.framework]) throw new Error('不支持的框架类型');
+  if (!site.vhostFile) site.vhostFile = siteFileName(site);
+  return site;
+}
+
+function listSites(rootDir) {
+  return configStore.readSites(rootDir);
+}
+
+function addSite(rootDir, input) {
+  const config = configStore.readConfig(rootDir);
+  const sites = configStore.readSites(rootDir);
+  const site = normalizeSite(input);
+  writeSiteVhost(rootDir, config, site);
+  sites.push(site);
+  configStore.writeSites(rootDir, sites);
+  return site;
+}
+
+function updateSite(rootDir, id, input) {
+  const config = configStore.readConfig(rootDir);
+  const sites = configStore.readSites(rootDir);
+  const index = sites.findIndex((item) => item.id === id);
+  if (index < 0) throw new Error('站点不存在');
+  const site = normalizeSite(input, sites[index]);
+  writeSiteVhost(rootDir, config, site);
+  sites[index] = site;
+  configStore.writeSites(rootDir, sites);
+  return site;
+}
+
+function deleteSite(rootDir, id) {
+  const config = configStore.readConfig(rootDir);
+  const sites = configStore.readSites(rootDir);
+  const site = sites.find((item) => item.id === id);
+  if (!site) throw new Error('站点不存在');
+  removeSiteVhost(rootDir, config, site);
+  configStore.writeSites(rootDir, sites.filter((item) => item.id !== id));
+  return { id };
+}
+
+function toggleSite(rootDir, id) {
+  const config = configStore.readConfig(rootDir);
+  const sites = configStore.readSites(rootDir);
+  const index = sites.findIndex((item) => item.id === id);
+  if (index < 0) throw new Error('站点不存在');
+  sites[index].enabled = !sites[index].enabled;
+  writeSiteVhost(rootDir, config, sites[index]);
+  configStore.writeSites(rootDir, sites);
+  return sites[index];
+}
+
+function nginxBaseArgs(rootDir) {
+  return ['-p', path.join(rootDir, 'nginx'), '-c', path.join(rootDir, 'nginx', 'nginx.conf')];
+}
+
+async function nginxAction(rootDir, action) {
+  const config = configStore.readConfig(rootDir);
+  const executable = config.nginx.executable || 'nginx';
+  const args = nginxBaseArgs(rootDir);
+  if (action === 'test') {
+    const { stderr } = await runText(executable, [...args, '-t'], { cwd: rootDir, timeout: 15000 });
+    return { message: stderr.trim() || '配置检查通过' };
+  }
+  if (action === 'reload') {
+    await runText(executable, [...args, '-s', 'reload'], { cwd: rootDir, timeout: 15000 });
+    return { message: 'Nginx 已重新加载' };
+  }
+  throw new Error('不支持的 Nginx 操作');
+}
+
+/* ------------------------------ PHP ------------------------------ */
+
+function normalizeVersion(input, existing) {
+  const version = {
+    ...(existing || {}),
+    ...input,
+    id: existing?.id || input.id || uid('php'),
+    name: String(input.name || existing?.name || '').trim(),
+    phpPath: String(input.phpPath || existing?.phpPath || '').trim(),
+    iniPath: String(input.iniPath || existing?.iniPath || '').trim()
+  };
+  if (!version.name) throw new Error('请填写版本名称');
+  if (!version.phpPath) throw new Error('请填写 php 可执行文件路径');
+  return version;
+}
+
+async function testPhp(rootDir, phpPath) {
+  if (!phpPath) throw new Error('请填写 php 可执行文件路径');
+  const { stdout } = await runText(phpPath, ['-v'], { cwd: rootDir, timeout: 15000 });
+  return stdout.split('\n')[0];
+}
+
+function writePhpLauncher(rootDir, version) {
+  const binDir = path.join(rootDir, 'php', 'bin');
+  configStore.ensureDir(binDir);
+  const phpPath = version.phpPath;
+  if (process.platform === 'win32') {
+    const batch = `@echo off\r\n"${phpPath}" %*\r\n`;
+    fs.writeFileSync(path.join(binDir, 'php.bat'), batch, 'utf8');
+    fs.writeFileSync(path.join(binDir, 'php.cmd'), batch, 'utf8');
+  } else {
+    const script = `#!/bin/sh\nexec "${phpPath}" "$@"\n`;
+    const file = path.join(binDir, 'php');
+    fs.writeFileSync(file, script, 'utf8');
+    fs.chmodSync(file, 0o755);
+  }
+  fs.writeFileSync(
+    path.join(binDir, 'current.json'),
+    JSON.stringify({ id: version.id, name: version.name, phpPath, iniPath: version.iniPath }, null, 2),
+    'utf8'
+  );
+  return binDir;
+}
+
+function addPhpVersion(rootDir, input) {
+  const config = configStore.readConfig(rootDir);
+  const version = normalizeVersion(input);
+  if (config.php.versions.some((item) => item.name === version.name)) {
+    throw new Error('该版本名称已存在');
+  }
+  config.php.versions.push(version);
+  configStore.writeConfig(rootDir, config);
+  if (!config.php.activeVersionId) {
+    setPhpVersion(rootDir, version.id);
+  }
+  return version;
+}
+
+function removePhpVersion(rootDir, id) {
+  const config = configStore.readConfig(rootDir);
+  const version = config.php.versions.find((item) => item.id === id);
+  if (!version) throw new Error('PHP 版本不存在');
+  config.php.versions = config.php.versions.filter((item) => item.id !== id);
+  if (config.php.activeVersionId === id) config.php.activeVersionId = '';
+  configStore.writeConfig(rootDir, config);
+  if (config.php.versions.length) setPhpVersion(rootDir, config.php.versions[0].id);
+  return { id };
+}
+
+function setPhpVersion(rootDir, id) {
+  const config = configStore.readConfig(rootDir);
+  const version = config.php.versions.find((item) => item.id === id);
+  if (!version) throw new Error('PHP 版本不存在');
+  config.php.activeVersionId = id;
+  configStore.writeConfig(rootDir, config);
+  const binDir = writePhpLauncher(rootDir, version);
+  return { version, binDir };
+}
+
+function phpCliInfo(rootDir) {
+  const config = configStore.readConfig(rootDir);
+  const version = config.php.versions.find((item) => item.id === config.php.activeVersionId);
+  const binDir = path.join(rootDir, 'php', 'bin');
+  const executable = process.platform === 'win32' ? 'php.bat' : 'php';
+  return {
+    version,
+    binDir,
+    executablePath: path.join(binDir, executable),
+    pathTip: process.platform === 'win32'
+      ? `set PATH=${binDir};%PATH%`
+      : `export PATH="${binDir}:$PATH"`
+  };
+}
+
+async function openPhpTerminal(rootDir) {
+  const info = phpCliInfo(rootDir);
+  const separator = process.platform === 'win32' ? ';' : ':';
+  const env = { ...process.env, PATH: `${info.binDir}${separator}${process.env.PATH || ''}` };
+  const shell = process.platform === 'win32' ? 'cmd.exe' : process.env.SHELL || '/bin/bash';
+  const args = process.platform === 'win32' ? ['/K', 'php', '-v'] : ['-l'];
+  const child = spawn(shell, args, {
+    cwd: rootDir,
+    env,
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: false
+  });
+  child.unref();
+  return { opened: true, binDir: info.binDir };
+}
+
+function getPhpIni(rootDir) {
+  const config = configStore.readConfig(rootDir);
+  const version = config.php.versions.find((item) => item.id === config.php.activeVersionId);
+  const fallback = path.join(rootDir, 'php', 'php.ini');
+  const iniPath = version?.iniPath || fallback;
+  return {
+    path: iniPath,
+    content: fs.existsSync(iniPath) ? fs.readFileSync(iniPath, 'utf8') : ''
+  };
+}
+
+function savePhpIni(rootDir, content, targetPath) {
+  const config = configStore.readConfig(rootDir);
+  const version = config.php.versions.find((item) => item.id === config.php.activeVersionId);
+  const iniPath = targetPath || version?.iniPath || path.join(rootDir, 'php', 'php.ini');
+  configStore.ensureDir(path.dirname(iniPath));
+  fs.writeFileSync(iniPath, content, 'utf8');
+  return { path: iniPath };
+}
+
+/* ------------------------------ 内置服务控制 ------------------------------ */
+
+function servicePidFile(rootDir, name) {
+  return path.join(rootDir, 'logs', `${name}.pid`);
+}
+
+function readServicePid(rootDir, name) {
+  const file = servicePidFile(rootDir, name);
+  if (!fs.existsSync(file)) return null;
+  const value = Number(fs.readFileSync(file, 'utf8').trim());
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function writeServicePid(rootDir, name, pid) {
+  fs.writeFileSync(servicePidFile(rootDir, name), String(pid), 'utf8');
+}
+
+function removeServicePid(rootDir, name) {
+  const file = servicePidFile(rootDir, name);
+  if (fs.existsSync(file)) fs.unlinkSync(file);
+}
+
+function isPidAlive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+function startDetached(command, args, options = {}) {
+  // Windows 下 detached 会创建新控制台（Windows Terminal 会弹出窗口），
+  // 改用 windowsHide + unref，既隐藏窗口又不阻塞父进程退出。
+  const child = spawn(command, args, {
+    cwd: options.cwd || process.cwd(),
+    env: { ...process.env, ...(options.env || {}) },
+    stdio: 'ignore',
+    windowsHide: true
+  });
+  child.unref();
+  return child.pid;
+}
+
+function requireBundled(command, label) {
+  if (!command || command === label) {
+    throw new Error(`未找到内置 ${label}，请检查 runtime 目录是否完整`);
+  }
+  return command;
+}
+
+async function ensureMysqlInitialized(rootDir, runtime) {
+  const dataDir = path.join(rootDir, 'mysql', 'data');
+  configStore.ensureDir(dataDir);
+  if (fs.existsSync(path.join(dataDir, 'mysql'))) return;
+  const server = requireBundled(runtime.mysql.serverExecutable, 'mysqld');
+  await runText(server, [
+    '--no-defaults',
+    '--initialize-insecure',
+    `--basedir=${runtime.mysql.root}`,
+    `--datadir=${dataDir}`,
+    '--console'
+  ], { cwd: rootDir, timeout: 3 * 60 * 1000 });
+}
+
+async function startService(rootDir, name) {
+  const config = configStore.readConfig(rootDir);
+  const runtime = configStore.runtimeInfo();
+
+  if (name === 'nginx') {
+    const executable = requireBundled(config.nginx.executable || runtime.nginx.executable, 'nginx');
+    const pid = startDetached(executable, [
+      ...nginxBaseArgs(rootDir),
+      '-g',
+      'daemon off;'
+    ], { cwd: rootDir });
+    writeServicePid(rootDir, name, pid);
+    return { name, running: true, pid };
+  }
+
+  if (name === 'mysql') {
+    await ensureMysqlInitialized(rootDir, runtime);
+    const executable = requireBundled(runtime.mysql.serverExecutable, 'mysqld');
+    const dataDir = path.join(rootDir, 'mysql', 'data');
+    const pid = startDetached(executable, [
+      `--basedir=${runtime.mysql.root}`,
+      `--datadir=${dataDir}`,
+      `--port=${config.mysql.port || 3306}`,
+      '--bind-address=127.0.0.1',
+      `--socket=${path.join(rootDir, 'mysql', 'mysql.sock')}`,
+      `--pid-file=${path.join(rootDir, 'mysql', 'mysql.pid')}`,
+      `--log-error=${path.join(rootDir, 'logs', 'mysql-error.log')}`,
+      '--character-set-server=utf8mb4',
+      '--console'
+    ], { cwd: path.join(rootDir, 'mysql') });
+    writeServicePid(rootDir, name, pid);
+    return { name, running: true, pid };
+  }
+
+  if (name === 'redis') {
+    const executable = requireBundled(runtime.redis.serverExecutable, 'redis-server');
+    configStore.ensureDir(path.join(rootDir, 'redis'));
+    const pid = startDetached(executable, ['redis.conf'], { cwd: path.join(rootDir, 'redis') });
+    writeServicePid(rootDir, name, pid);
+    return { name, running: true, pid };
+  }
+
+  throw new Error('不支持的内置服务');
+}
+
+async function stopService(rootDir, name) {
+  const config = configStore.readConfig(rootDir);
+  const runtime = configStore.runtimeInfo();
+
+  if (name === 'nginx') {
+    const executable = requireBundled(config.nginx.executable || runtime.nginx.executable, 'nginx');
+    try {
+      await runText(executable, [...nginxBaseArgs(rootDir), '-s', 'quit'], { cwd: rootDir, timeout: 15000 });
+    } catch (error) {
+      const pid = readServicePid(rootDir, name);
+      if (pid && isPidAlive(pid)) throw error;
+    }
+    removeServicePid(rootDir, name);
+    return { name, running: false };
+  }
+
+  if (name === 'mysql') {
+    const executable = requireBundled(runtime.mysql.adminExecutable, 'mysqladmin');
+    try {
+      await runText(executable, [
+        '-h', String(config.mysql.host || '127.0.0.1'),
+        '-P', String(config.mysql.port || 3306),
+        '-u', String(config.mysql.user || 'root'),
+        'shutdown'
+      ], { env: mysqlEnv(config.mysql), cwd: rootDir, timeout: 20000 });
+    } catch (error) {
+      const pid = readServicePid(rootDir, name);
+      if (pid && isPidAlive(pid)) throw error;
+    }
+    removeServicePid(rootDir, name);
+    return { name, running: false };
+  }
+
+  if (name === 'redis') {
+    const executable = requireBundled(config.redis.executable || runtime.redis.executable, 'redis-cli');
+    try {
+      await runText(executable, [
+        '-h', String(config.redis.host || '127.0.0.1'),
+        '-p', String(config.redis.port || 6379),
+        'SHUTDOWN'
+      ], { env: redisEnv(config.redis), cwd: rootDir, timeout: 15000 });
+    } catch (error) {
+      const pid = readServicePid(rootDir, name);
+      if (pid && isPidAlive(pid)) throw error;
+    }
+    removeServicePid(rootDir, name);
+    return { name, running: false };
+  }
+
+  throw new Error('不支持的内置服务');
+}
+
+async function probeService(rootDir, name) {
+  const config = configStore.readConfig(rootDir);
+  const pid = readServicePid(rootDir, name);
+  if (pid && isPidAlive(pid)) return { running: true, pid };
+
+  if (name === 'mysql') {
+    const executable = config.mysql.executable || 'mysql';
+    try {
+      const result = await runText(executable, [
+        '-h', String(config.mysql.host || '127.0.0.1'),
+        '-P', String(config.mysql.port || 3306),
+        '-u', String(config.mysql.user || 'root'),
+        '--execute', 'SELECT 1'
+      ], { env: mysqlEnv(config.mysql), cwd: rootDir, timeout: 5000 });
+      if (result.code === 0) return { running: true, pid: null, external: true };
+    } catch {
+      return { running: false, pid: null };
+    }
+  }
+
+  if (name === 'redis') {
+    const executable = config.redis.executable || 'redis-cli';
+    try {
+      const output = await runText(executable, [
+        '-h', String(config.redis.host || '127.0.0.1'),
+        '-p', String(config.redis.port || 6379),
+        'PING'
+      ], { env: redisEnv(config.redis), cwd: rootDir, timeout: 5000 });
+      if (output.stdout.trim().toUpperCase().includes('PONG')) return { running: true, pid: null, external: true };
+    } catch {
+      return { running: false, pid: null };
+    }
+  }
+
+  return { running: false, pid: null };
+}
+
+async function serviceStatuses(rootDir) {
+  const runtime = configStore.runtimeInfo();
+  const config = configStore.readConfig(rootDir);
+  const [nginx, mysql, redis] = await Promise.all([
+    probeService(rootDir, 'nginx'),
+    probeService(rootDir, 'mysql'),
+    probeService(rootDir, 'redis')
+  ]);
+  return {
+    nginx: { ...nginx, name: 'Nginx', version: runtime.nginx.version, executable: runtime.nginx.executable },
+    mysql: { ...mysql, name: 'MySQL', version: runtime.mysql.version, executable: runtime.mysql.executable },
+    php: { running: true, name: 'PHP', version: runtime.php.map((item) => item.version).join(' / '), versions: config.php.versions.length },
+    redis: { ...redis, name: 'Redis', version: runtime.redis.version, executable: runtime.redis.executable }
+  };
+}
+
+/* ------------------------------ 启动时自动拉起服务 ------------------------------ */
+
+const AUTO_START_ORDER = ['nginx', 'mysql', 'redis'];
+const AUTO_START_LABELS = { nginx: 'Nginx', mysql: 'MySQL', redis: 'Redis' };
+let autoStartPromise = null;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function runAutoStart(rootDir) {
+  const config = configStore.readConfig(rootDir);
+  if (config.autoStartServices === false) {
+    return { skipped: true, results: [] };
+  }
+
+  const results = [];
+  for (const name of AUTO_START_ORDER) {
+    const label = AUTO_START_LABELS[name];
+    try {
+      const status = await probeService(rootDir, name);
+      if (status.running) {
+        results.push({ name, label, status: 'already', pid: status.pid || null, external: Boolean(status.external) });
+        continue;
+      }
+      const started = await startService(rootDir, name);
+      // 端口被占用或配置有误时，子进程会立即退出；这里确认它真的存活下来。
+      await sleep(500);
+      if (!isPidAlive(started.pid)) {
+        removeServicePid(rootDir, name);
+        throw new Error('进程启动后立即退出，请检查端口占用或运行日志');
+      }
+      results.push({ name, label, status: 'started', pid: started.pid });
+    } catch (error) {
+      results.push({ name, label, status: 'failed', error: error?.message || String(error) });
+    }
+  }
+  return { skipped: false, results };
+}
+
+// 主进程启动阶段与渲染进程进入应用时都会调用，这里保证同一进程内只执行一次。
+function autoStartAll(rootDir) {
+  if (!rootDir) return Promise.resolve({ skipped: true, results: [] });
+  if (!autoStartPromise) autoStartPromise = runAutoStart(rootDir);
+  return autoStartPromise;
+}
+
+/* ------------------------------ 概览与工具 ------------------------------ */
+
+async function getStats(rootDir) {
+  const config = configStore.readConfig(rootDir);
+  const tasks = [
+    Promise.resolve({ key: 'sites', value: configStore.readSites(rootDir).length }),
+    listDatabases(rootDir)
+      .then((items) => ({ key: 'mysql', value: items.length }))
+      .catch((error) => ({ key: 'mysql', value: null, error: error.message })),
+    Promise.resolve({ key: 'php', value: config.php.versions.length }),
+    redisStats(rootDir)
+      .then((data) => ({ key: 'redis', value: data.keys }))
+      .catch((error) => ({ key: 'redis', value: null, error: error.message }))
+  ];
+  const results = await Promise.all(tasks);
+  return results.reduce((acc, item) => {
+    acc[item.key] = item;
+    return acc;
+  }, {});
+}
+
+module.exports = {
+  uid,
+  runCommand,
+  runText,
+  parseBatchTable,
+  FRAMEWORKS,
+  generateVhost,
+  mysqlExecute,
+  mysqlQuery,
+  listDatabases,
+  listTables,
+  describeTable,
+  importSql,
+  exportSql,
+  redisCommand,
+  redisKeys,
+  redisKeyDetail,
+  redisStats,
+  redisSet,
+  listSites,
+  addSite,
+  updateSite,
+  deleteSite,
+  toggleSite,
+  nginxAction,
+  testPhp,
+  addPhpVersion,
+  removePhpVersion,
+  setPhpVersion,
+  phpCliInfo,
+  openPhpTerminal,
+  getPhpIni,
+  savePhpIni,
+  startService,
+  stopService,
+  serviceStatuses,
+  autoStartAll,
+  getStats
+};

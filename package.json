@@ -1,0 +1,71 @@
+{
+  "name": "php-ide",
+  "version": "1.1.0",
+  "productName": "PHP集成开发环境",
+  "description": "集成 Nginx / MySQL / PHP / Redis 的本地 PHP 开发环境",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "check": "node --check main.js && node --check main/config.js && node --check main/services.js && node --check preload.js && node --check renderer/app.js",
+    "prebuild:win": "node build/patch-portable.js",
+    "build:win": "electron-builder --win portable",
+    "postbuild:win": "node build/patch-portable.js restore"
+  },
+  "build": {
+    "appId": "com.phpide.desktop",
+    "productName": "PHP集成开发环境",
+    "asar": true,
+    "compression": "normal",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "main/**/*",
+      "renderer/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "runtime",
+        "to": "runtime",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "portable": {
+      "artifactName": "PHP集成开发环境.exe",
+      "unpackDirName": "PHPIDE-1.1.0",
+      "useZip": false,
+      "splashImage": "build/splash.bmp",
+      "requestExecutionLevel": "user"
+    }
+  },
+  "keywords": [
+    "electron",
+    "php",
+    "nginx",
+    "mysql",
+    "redis",
+    "ide"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  }
+}

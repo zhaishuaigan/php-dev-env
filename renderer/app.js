@@ -1,0 +1,1205 @@
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+const state = {
+  bootstrap: null,
+  config: null,
+  currentView: 'dashboard',
+  windowMaximized: false,
+  frameworks: {},
+  sites: [],
+  mysql: {
+    databases: [],
+    tables: [],
+    selectedDb: '',
+    result: null
+  },
+  redis: {
+    keys: [],
+    selectedKey: ''
+  },
+  services: {}
+};
+
+const VIEW_TITLES = {
+  dashboard: ['总览', '查看各模块状态与数据概况'],
+  sites: ['网站管理', '站点与 Nginx 虚拟主机配置'],
+  mysql: ['MySQL 管理', '数据库、数据表、SQL 与导入导出'],
+  php: ['PHP 管理', '版本、配置与 CLI 切换'],
+  redis: ['Redis 管理', '键值搜索、查看与统计']
+};
+
+async function call(channel, payload) {
+  const response = await window.stackdesk.call(channel, payload);
+  if (!response.ok) throw new Error(response.error || '请求失败');
+  return response.data;
+}
+
+function esc(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formValue(form, name) {
+  const element = form.elements[name];
+  return element ? String(element.value ?? '').trim() : '';
+}
+
+function checked(form, name) {
+  const element = form.elements[name];
+  return Boolean(element && element.checked);
+}
+
+function toast(message, type = 'info') {
+  const host = $('#toast-host');
+  const item = document.createElement('div');
+  item.className = `toast ${type === 'error' ? 'error' : ''}`;
+  item.textContent = message;
+  host.appendChild(item);
+  setTimeout(() => item.remove(), 4200);
+}
+
+function setStatus(selector, text, isError = false) {
+  const element = $(selector);
+  if (!element) return;
+  element.textContent = text;
+  element.classList.toggle('error-text', isError);
+}
+
+function showModal({ title, body, submitText = '保存', wide = false, onConfirm }) {
+  return new Promise((resolve) => {
+    const root = $('#modal-root');
+    root.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal-card ${wide ? 'wide' : ''}">
+          <div class="modal-head">
+            <h2>${esc(title)}</h2>
+            <button class="modal-close" type="button" aria-label="关闭">×</button>
+          </div>
+          <form class="modal-form">
+            <div class="modal-body">${body}</div>
+            <div class="modal-foot">
+              <button class="btn btn-ghost cancel-btn" type="button">取消</button>
+              <button class="btn btn-primary submit-btn" type="submit">${esc(submitText)}</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+
+    const backdrop = $('.modal-backdrop', root);
+    const form = $('.modal-form', root);
+    const submit = $('.submit-btn', root);
+    let done = false;
+
+    const close = (value) => {
+      if (done) return;
+      done = true;
+      root.innerHTML = '';
+      resolve(value);
+    };
+
+    $('.modal-close', root).addEventListener('click', () => close(false));
+    $('.cancel-btn', root).addEventListener('click', () => close(false));
+    backdrop.addEventListener('click', (event) => {
+      if (event.target === backdrop) close(false);
+    });
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      submit.disabled = true;
+      submit.textContent = '处理中...';
+      try {
+        const result = await onConfirm(form, close);
+        if (result !== false) close(result);
+      } catch (error) {
+        toast(error.message || String(error), 'error');
+      } finally {
+        if (!done) {
+          submit.disabled = false;
+          submit.textContent = submitText;
+        }
+      }
+    });
+  });
+}
+
+function confirmAction(title, message, submitText = '确认') {
+  return showModal({
+    title,
+    body: `<p class="muted" style="line-height:1.8;margin:0">${esc(message)}</p>`,
+    submitText,
+    onConfirm: () => true
+  });
+}
+
+function field(name, label, value = '', type = 'text', extra = '') {
+  return `<label class="field"><span>${esc(label)}</span><input name="${esc(name)}" type="${type}" value="${esc(value)}" ${extra} /></label>`;
+}
+
+function applyTheme(theme) {
+  const active = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = active;
+  $('#theme-btn').textContent = active === 'dark' ? '切换主题 · 白' : '切换主题 · 黑';
+}
+
+function updateMaximizeButtons() {
+  $$('.maximize-glyph').forEach((button) => {
+    button.textContent = state.windowMaximized ? '▧' : '□';
+    button.title = state.windowMaximized ? '还原窗口' : '最大化窗口';
+  });
+}
+
+function bindWindowEvents() {
+  $$('[data-window-action]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      try {
+        await call('window:action', { action: button.dataset.windowAction });
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
+  });
+
+  window.stackdesk.onWindowMaximized((value) => {
+    state.windowMaximized = Boolean(value);
+    updateMaximizeButtons();
+  });
+  updateMaximizeButtons();
+}
+
+/* ------------------------------ 初始化 ------------------------------ */
+
+async function init() {
+  try {
+    state.bootstrap = await call('app:getBootstrap');
+    state.windowMaximized = Boolean(state.bootstrap.windowMaximized);
+    $('#setup-dir').value = state.bootstrap.defaultDir;
+    updateSetupPreview();
+    bindGlobalEvents();
+    bindWindowEvents();
+    if (state.bootstrap.initialized) {
+      await enterApp();
+    } else {
+      $('#setup-screen').classList.remove('hidden');
+      $('#app-shell').classList.add('hidden');
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function updateSetupPreview() {
+  const dir = $('#setup-dir').value.trim();
+  $('#setup-preview').textContent = dir
+    ? `将创建 config / sites / nginx/vhost / mysql / php / redis 子目录：${dir}`
+    : '目录结构将在确认后自动创建';
+}
+
+async function enterApp() {
+  state.config = await call('app:getConfig');
+  state.frameworks = await call('site:frameworks');
+  applyTheme(state.config.theme);
+
+  $('#root-dir-label').textContent = state.bootstrap.rootDir;
+  $('#root-dir-label').title = state.bootstrap.rootDir;
+
+  const filter = $('#site-framework-filter');
+  filter.innerHTML = '<option value="">全部框架</option>' + Object.entries(state.frameworks)
+    .map(([key, value]) => `<option value="${esc(key)}">${esc(value.label)}</option>`)
+    .join('');
+
+  $('#setup-screen').classList.add('hidden');
+  $('#app-shell').classList.remove('hidden');
+
+  await Promise.allSettled([loadStats(), loadServices(), loadSites(), loadPhp()]);
+  renderMysqlConfig();
+  renderRedisConfig();
+  void autoStartServices();
+}
+
+async function autoStartServices() {
+  toast('正在自动启动服务，首次初始化 MySQL 可能需要几十秒…');
+  try {
+    const result = await call('service:autoStart');
+    if (result.skipped) return;
+    const started = result.results.filter((item) => item.status === 'started');
+    const already = result.results.filter((item) => item.status === 'already');
+    const failed = result.results.filter((item) => item.status === 'failed');
+    const parts = [];
+    if (started.length) parts.push(`已自动启动 ${started.map((item) => item.label).join('、')}`);
+    if (already.length) parts.push(`${already.map((item) => item.label).join('、')} 已在运行`);
+    if (parts.length) toast(parts.join('；'));
+    failed.forEach((item) => toast(`${item.label} 自动启动失败：${item.error}`, 'error'));
+    if (started.length || failed.length) {
+      await Promise.allSettled([loadServices(), loadStats()]);
+    }
+  } catch (error) {
+    toast(`服务自动启动失败：${error.message}`, 'error');
+  }
+}
+
+function bindGlobalEvents() {
+  $('#setup-dir').addEventListener('input', updateSetupPreview);
+  $('#setup-choose').addEventListener('click', async () => {
+    try {
+      const dir = await call('app:selectDirectory');
+      if (dir) {
+        $('#setup-dir').value = dir;
+        updateSetupPreview();
+      }
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+  $('#setup-confirm').addEventListener('click', async () => {
+    try {
+      const rootDir = $('#setup-dir').value.trim();
+      if (!rootDir) throw new Error('请选择数据与配置目录');
+      const result = await call('app:setup', { rootDir });
+      state.bootstrap = { ...state.bootstrap, initialized: true, rootDir: result.rootDir };
+      await enterApp();
+      toast('初始化完成，已创建所需目录', 'info');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+
+  $$('.nav-item').forEach((button) => {
+    button.addEventListener('click', () => switchView(button.dataset.view));
+  });
+  $$('.stat-card').forEach((card) => {
+    card.addEventListener('click', (event) => {
+      if (event.target.closest('[data-service-toggle]')) return;
+      switchView(card.dataset.goto);
+    });
+    card.addEventListener('keydown', (event) => {
+      if (event.target !== card || (event.key !== 'Enter' && event.key !== ' ')) return;
+      event.preventDefault();
+      switchView(card.dataset.goto);
+    });
+  });
+
+  $('#dashboard').addEventListener('click', async (event) => {
+    const toggle = event.target.closest('[data-service-toggle]');
+    if (!toggle || toggle.disabled) return;
+    const service = toggle.dataset.serviceToggle;
+    const action = state.services[service]?.running ? 'stop' : 'start';
+    try {
+      toggle.disabled = true;
+      if (service === 'mysql' && action === 'start') {
+        toast('首次启动 MySQL 会初始化数据目录，可能需要几十秒');
+      }
+      const result = await call(`service:${action}`, { service });
+      toast(`${result.name || service} 已${action === 'start' ? '启动' : '停止'}`);
+      await Promise.all([loadServices(), loadStats()]);
+    } catch (error) {
+      toast(error.message, 'error');
+      await loadServices().catch(() => {});
+    }
+  });
+
+  $('#theme-btn').addEventListener('click', async () => {
+    try {
+      const next = state.config.theme === 'dark' ? 'light' : 'dark';
+      state.config = await call('app:updateConfig', { patch: { theme: next } });
+      applyTheme(state.config.theme);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+
+  $('#refresh-btn').addEventListener('click', () => loadView(state.currentView, true));
+  $('#open-root').addEventListener('click', async () => {
+    try {
+      await call('app:openPath', { path: state.bootstrap.rootDir });
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+
+  bindSiteEvents();
+  bindMysqlEvents();
+  bindPhpEvents();
+  bindRedisEvents();
+}
+
+function switchView(view) {
+  if (!VIEW_TITLES[view]) return;
+  state.currentView = view;
+  $$('.nav-item').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
+  $$('.view').forEach((section) => section.classList.toggle('hidden', section.dataset.view !== view));
+  $('#topbar-title').textContent = VIEW_TITLES[view][0];
+  $('#topbar-subtitle').textContent = VIEW_TITLES[view][1];
+  loadView(view);
+}
+
+function loadView(view, force = false) {
+  const tasks = {
+    dashboard: () => Promise.all([loadStats(), loadServices()]),
+    sites: () => loadSites(),
+    mysql: () => {
+      renderMysqlConfig();
+      if (force || !state.mysql.databases.length) return loadMysqlMetadata();
+    },
+    php: () => loadPhp(),
+    redis: () => {
+      renderRedisConfig();
+      return refreshRedis();
+    }
+  };
+  Promise.resolve(tasks[view]?.()).catch((error) => toast(error.message, 'error'));
+}
+
+/* ------------------------------ 总览 ------------------------------ */
+
+async function loadStats() {
+  const stats = await call('app:getStats');
+  const labels = {
+    sites: ['网站数量', 'Nginx 站点配置'],
+    mysql: ['MySQL 数据库', '连接后可查看数据表'],
+    php: ['PHP 版本', 'CLI 版本切换'],
+    redis: ['Redis 键数量', '当前数据库键值统计']
+  };
+  Object.keys(labels).forEach((key) => {
+    const item = stats[key];
+    $(`#stat-${key}`).textContent = item?.value === null || item?.value === undefined ? '—' : item.value;
+  });
+
+  $('#env-status').innerHTML = Object.entries(labels).map(([key, label]) => {
+    const item = stats[key];
+    const ok = item && item.value !== null && item.value !== undefined;
+    return `
+      <div class="status-row">
+        <span><span class="status-dot ${ok ? '' : 'off'}"></span>${esc(label[0])}</span>
+        <span class="${ok ? 'muted' : 'status-error'}" title="${esc(item?.error || '')}">
+          ${ok ? '可用' : esc(item?.error || '不可用')}
+        </span>
+      </div>
+    `;
+  }).join('');
+}
+
+async function loadServices() {
+  state.services = await call('service:list');
+  renderServiceToggles();
+}
+
+function renderServiceToggles() {
+  const order = ['nginx', 'mysql', 'php', 'redis'];
+  order.forEach((key) => {
+    const item = state.services[key];
+    const toggle = document.querySelector(`[data-service-toggle="${key}"]`);
+    const label = document.querySelector(`[data-service-state="${key}"]`);
+    if (!toggle || !item) return;
+    const running = Boolean(item.running);
+    toggle.setAttribute('aria-checked', String(running));
+    toggle.disabled = key === 'php';
+    const action = running ? '停止' : '启动';
+    toggle.setAttribute('aria-label', key === 'php' ? 'PHP 随软件内置，无需启停' : `${action} ${item.name || key}`);
+    toggle.title = key === 'php'
+      ? `PHP ${item.version || ''} 随软件内置，无需启停`
+      : `${item.name || key} ${running ? '运行中，点击停止' : '未运行，点击启动'}`;
+    if (label) label.textContent = key === 'php' ? '内置' : (running ? '运行中' : '未运行');
+  });
+}
+
+/* ------------------------------ 网站管理 ------------------------------ */
+
+function bindSiteEvents() {
+  $('#site-add').addEventListener('click', () => openSiteModal());
+  $('#site-refresh').addEventListener('click', () => loadSites().catch((error) => toast(error.message, 'error')));
+  $('#site-search').addEventListener('input', renderSites);
+  $('#site-framework-filter').addEventListener('change', renderSites);
+
+  $('#site-list').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-action]');
+    if (!button) return;
+    const site = state.sites.find((item) => item.id === button.dataset.id);
+    if (!site) return;
+    try {
+      if (button.dataset.action === 'edit') openSiteModal(site);
+      else if (button.dataset.action === 'vhost') openVhostModal(site);
+      else if (button.dataset.action === 'toggle') {
+        await call('site:toggle', { id: site.id });
+        toast(site.enabled === false ? '站点已启用' : '站点已停用');
+        await loadSites();
+      } else if (button.dataset.action === 'delete') {
+        const yes = await confirmAction('删除站点', `确定删除站点「${site.name}」及其配置文件吗？`, '删除');
+        if (!yes) return;
+        await call('site:delete', { id: site.id });
+        toast('站点已删除');
+        await loadSites();
+      }
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+
+  $('#nginx-test').addEventListener('click', async () => {
+    try {
+      const result = await call('nginx:action', { action: 'test' });
+      toast(result.message);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+  $('#nginx-reload').addEventListener('click', async () => {
+    try {
+      const result = await call('nginx:action', { action: 'reload' });
+      toast(result.message);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+}
+
+async function loadSites() {
+  state.sites = await call('site:list');
+  renderSites();
+}
+
+function renderSites() {
+  const keyword = $('#site-search').value.trim().toLowerCase();
+  const framework = $('#site-framework-filter').value;
+  const sites = state.sites.filter((site) => {
+    const matchKeyword = !keyword || `${site.name} ${site.domain} ${site.root}`.toLowerCase().includes(keyword);
+    const matchFramework = !framework || site.framework === framework;
+    return matchKeyword && matchFramework;
+  });
+
+  if (!sites.length) {
+    $('#site-list').innerHTML = '<div class="empty">暂无站点，点击「新建站点」开始配置</div>';
+    return;
+  }
+
+  $('#site-list').innerHTML = `
+    <table>
+      <thead><tr><th>站点</th><th>域名 / 端口</th><th>框架</th><th>根目录</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody>
+        ${sites.map((site) => `
+          <tr>
+            <td><strong>${esc(site.name)}</strong><div class="muted small">${esc(site.notes || '')}</div></td>
+            <td>${esc(site.domain)}:${esc(site.port)}</td>
+            <td>${esc(state.frameworks[site.framework]?.label || site.framework)}</td>
+            <td class="muted small">${esc(site.root)}</td>
+            <td>${site.enabled === false ? '停用' : '启用'}</td>
+            <td>
+              <div class="row-actions">
+                <button class="mini-btn" data-action="edit" data-id="${esc(site.id)}">编辑</button>
+                <button class="mini-btn" data-action="vhost" data-id="${esc(site.id)}">配置</button>
+                <button class="mini-btn" data-action="toggle" data-id="${esc(site.id)}">${site.enabled === false ? '启用' : '停用'}</button>
+                <button class="mini-btn" data-action="delete" data-id="${esc(site.id)}">删除</button>
+              </div>
+            </td>
+          </tr>
+        `).join('')}
+      </tbody>
+    </table>
+  `;
+}
+
+function frameworkOptions(selected) {
+  return Object.entries(state.frameworks).map(([key, value]) =>
+    `<option value="${esc(key)}" ${key === selected ? 'selected' : ''}>${esc(value.label)}</option>`
+  ).join('');
+}
+
+function openSiteModal(site = null) {
+  const editing = Boolean(site);
+  const body = `
+    <div class="form-grid one">
+      ${field('name', '站点名称', site?.name || '', 'text', 'placeholder="例如 my-blog"')}
+      ${field('domain', '域名', site?.domain || 'localhost')}
+      ${field('port', '监听端口', site?.port || 80, 'number', 'min="1" max="65535"')}
+      ${field('root', '网站根目录', site?.root || '', 'text', 'placeholder="D:/projects/my-blog"')}
+      <label class="field">
+        <span>框架预设</span>
+        <select name="framework">${frameworkOptions(site?.framework || 'static')}</select>
+      </label>
+      ${field('proxyTarget', '反向代理目标（proxy 框架使用）', site?.proxyTarget || '', 'text', 'placeholder="http://127.0.0.1:3000"')}
+      ${field('phpVersion', '关联 PHP 版本（仅备注）', site?.phpVersion || '')}
+      <label class="field">
+        <span>状态</span>
+        <select name="enabled">
+          <option value="1" ${site?.enabled !== false ? 'selected' : ''}>启用</option>
+          <option value="0" ${site?.enabled === false ? 'selected' : ''}>停用</option>
+        </select>
+      </label>
+    </div>
+    ${field('notes', '备注', site?.notes || '')}
+    <label class="field" style="margin-top:14px">
+      <span>自定义 Nginx 配置（留空则根据框架预设生成）</span>
+      <textarea name="customConfig" class="code-editor" spellcheck="false">${esc(site?.customConfig || '')}</textarea>
+    </label>
+    <div class="hint">Laravel / ThinkPHP 预设会指向 public 目录；PHP 站点默认使用 127.0.0.1:9000 的 fastcgi_pass。</div>
+  `;
+
+  showModal({
+    title: editing ? `编辑站点 · ${site.name}` : '新建站点',
+    body,
+    wide: true,
+    submitText: editing ? '保存修改' : '创建站点',
+    onConfirm: async (form) => {
+      const input = {
+        name: formValue(form, 'name'),
+        domain: formValue(form, 'domain'),
+        port: Number(formValue(form, 'port')),
+        root: formValue(form, 'root'),
+        framework: formValue(form, 'framework'),
+        proxyTarget: formValue(form, 'proxyTarget'),
+        phpVersion: formValue(form, 'phpVersion'),
+        enabled: formValue(form, 'enabled') === '1',
+        notes: formValue(form, 'notes'),
+        customConfig: form.elements.customConfig.value
+      };
+      if (editing) await call('site:update', { id: site.id, input });
+      else await call('site:add', input);
+      toast(editing ? '站点已更新' : '站点已创建');
+      await loadSites();
+      return true;
+    }
+  });
+}
+
+async function openVhostModal(site) {
+  let content = await call('site:vhost', { id: site.id });
+  await showModal({
+    title: `Nginx 配置 · ${site.name}`,
+    body: `<label class="field"><span>vhost 配置文件</span><textarea name="vhost" class="code-editor" spellcheck="false">${esc(content)}</textarea></label>`,
+    wide: true,
+    submitText: '保存配置',
+    onConfirm: async (form) => {
+      await call('site:update', {
+        id: site.id,
+        input: { customConfig: form.elements.vhost.value }
+      });
+      toast('Nginx 配置已保存');
+      await loadSites();
+      return true;
+    }
+  });
+}
+
+/* ------------------------------ MySQL ------------------------------ */
+
+function bindMysqlEvents() {
+  $('#mysql-save-config').addEventListener('click', async () => {
+    try {
+      state.config = await call('app:updateConfig', { section: 'mysql', patch: readMysqlConfig() });
+      toast('MySQL 配置已保存');
+      renderMysqlConfig();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+
+  $('#mysql-test').addEventListener('click', async () => {
+    try {
+      setStatus('#mysql-connection-status', '正在连接...');
+      await loadMysqlMetadata();
+      toast('MySQL 连接成功');
+    } catch (error) {
+      setStatus('#mysql-connection-status', error.message, true);
+    }
+  });
+
+  $('#mysql-refresh').addEventListener('click', () => loadMysqlMetadata().catch((error) => setStatus('#mysql-connection-status', error.message, true)));
+
+  $('#database-list').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-db]');
+    if (!button) return;
+    await selectDatabase(button.dataset.db);
+  });
+
+  $('#table-list').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-table]');
+    if (!button) return;
+    await selectTable(button.dataset.table);
+  });
+
+  $('#mysql-results-info').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-table-action]');
+    if (!button) return;
+    await handleTableAction(button.dataset.tableAction);
+  });
+
+  $('#db-add').addEventListener('click', () => openCreateDatabaseModal());
+  $('#table-add').addEventListener('click', () => openCreateTableModal());
+
+  $('#sql-run').addEventListener('click', async () => {
+    const sql = $('#sql-editor').value.trim();
+    if (!sql) return toast('请输入 SQL 语句', 'error');
+    try {
+      $('#sql-run').disabled = true;
+      const result = await call('mysql:query', {
+        sql,
+        database: state.mysql.selectedDb,
+        config: readMysqlConfig()
+      });
+      renderSqlResult(result);
+    } catch (error) {
+      $('#sql-result').innerHTML = `<div class="empty">${esc(error.message)}</div>`;
+      $('#sql-summary').textContent = '执行失败';
+    } finally {
+      $('#sql-run').disabled = false;
+    }
+  });
+  $('#sql-clear').addEventListener('click', () => {
+    $('#sql-editor').value = '';
+    $('#sql-result').innerHTML = '';
+    $('#sql-summary').textContent = '';
+  });
+
+  $('#import-choose').addEventListener('click', async () => {
+    const file = await call('app:selectFile');
+    if (file) $('#import-file').value = file;
+  });
+  $('#import-run').addEventListener('click', async () => {
+    try {
+      const filePath = $('#import-file').value.trim();
+      if (!filePath) throw new Error('请选择 SQL 文件');
+      if (!state.mysql.selectedDb) throw new Error('请先选择数据库');
+      const result = await call('mysql:import', {
+        filePath,
+        database: state.mysql.selectedDb,
+        config: readMysqlConfig()
+      });
+      toast(`导入完成：${result.database}（${(result.size / 1024).toFixed(1)} KB）`);
+      await loadTables();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+
+  $('#export-choose').addEventListener('click', async () => {
+    const defaultName = state.mysql.selectedDb ? `${state.mysql.selectedDb}.sql` : 'export.sql';
+    const file = await call('app:saveFile', { defaultPath: defaultName });
+    if (file) $('#export-file').value = file;
+  });
+  $('#export-run').addEventListener('click', async () => {
+    try {
+      const outputPath = $('#export-file').value.trim();
+      if (!outputPath) throw new Error('请设置导出文件路径');
+      if (!state.mysql.selectedDb) throw new Error('请先选择数据库');
+      const result = await call('mysql:export', {
+        outputPath,
+        database: state.mysql.selectedDb,
+        config: readMysqlConfig()
+      });
+      toast(`导出完成：${result.outputPath}`);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+}
+
+function readMysqlConfig() {
+  return {
+    host: $('#mysql-host').value.trim() || '127.0.0.1',
+    port: Number($('#mysql-port').value) || 3306,
+    user: $('#mysql-user').value.trim() || 'root',
+    password: $('#mysql-password').value,
+    executable: $('#mysql-executable').value.trim() || 'mysql',
+    dumpExecutable: $('#mysql-dump-executable').value.trim() || 'mysqldump',
+    database: state.mysql.selectedDb
+  };
+}
+
+function renderMysqlConfig() {
+  const config = state.config?.mysql;
+  if (!config) return;
+  $('#mysql-host').value = config.host || '';
+  $('#mysql-port').value = config.port || 3306;
+  $('#mysql-user').value = config.user || '';
+  $('#mysql-password').value = config.password || '';
+  $('#mysql-executable').value = config.executable || 'mysql';
+  $('#mysql-dump-executable').value = config.dumpExecutable || 'mysqldump';
+}
+
+async function loadMysqlMetadata() {
+  const config = readMysqlConfig();
+  setStatus('#mysql-connection-status', '正在连接...');
+  state.mysql.databases = await call('mysql:listDatabases', { config });
+  setStatus('#mysql-connection-status', `已发现 ${state.mysql.databases.length} 个数据库`);
+  renderDatabases();
+  if (state.mysql.selectedDb && state.mysql.databases.includes(state.mysql.selectedDb)) {
+    await loadTables();
+  } else {
+    state.mysql.selectedDb = '';
+    state.mysql.tables = [];
+    renderTables();
+    renderCurrentDb();
+  }
+}
+
+function renderDatabases() {
+  $('#database-list').innerHTML = state.mysql.databases.length
+    ? state.mysql.databases.map((db) => `
+        <button class="list-item ${db === state.mysql.selectedDb ? 'active' : ''}" data-db="${esc(db)}">
+          <span>${esc(db)}</span><span class="tag">DB</span>
+        </button>
+      `).join('')
+    : '<div class="empty">暂无数据库</div>';
+}
+
+function renderTables() {
+  $('#table-list').innerHTML = state.mysql.tables.length
+    ? state.mysql.tables.map((table) => `
+        <button class="list-item" data-table="${esc(table)}">
+          <span>${esc(table)}</span><span class="tag">TABLE</span>
+        </button>
+      `).join('')
+    : '<div class="empty">暂无数据表</div>';
+}
+
+function renderCurrentDb() {
+  $('#mysql-current-db').textContent = state.mysql.selectedDb || '未选择数据库';
+}
+
+async function selectDatabase(database) {
+  state.mysql.selectedDb = database;
+  renderDatabases();
+  renderCurrentDb();
+  await loadTables();
+  $('#sql-editor').value = `SELECT * FROM \`${state.mysql.tables[0] || 'table_name'}\` LIMIT 20;`;
+}
+
+async function loadTables() {
+  if (!state.mysql.selectedDb) {
+    state.mysql.tables = [];
+    renderTables();
+    return;
+  }
+  state.mysql.tables = await call('mysql:listTables', {
+    database: state.mysql.selectedDb,
+    config: readMysqlConfig()
+  });
+  renderTables();
+  $('#mysql-results-info').innerHTML = `当前数据库：<strong>${esc(state.mysql.selectedDb)}</strong>，共 ${state.mysql.tables.length} 张表`;
+}
+
+async function selectTable(table) {
+  const result = await call('mysql:describeTable', {
+    database: state.mysql.selectedDb,
+    table,
+    config: readMysqlConfig()
+  });
+  renderSqlResult(result);
+  $('#sql-summary').textContent = `表结构 · ${table}`;
+  $('#mysql-results-info').innerHTML = `
+    <strong>${esc(table)}</strong>
+    <div class="row-actions" style="margin-top:10px">
+      <button class="mini-btn" data-table-action="rename">重命名</button>
+      <button class="mini-btn" data-table-action="truncate">清空数据</button>
+      <button class="mini-btn" data-table-action="drop">删除表</button>
+    </div>
+  `;
+  state.mysql.selectedTable = table;
+}
+
+function renderSqlResult(result) {
+  if (!result || !result.columns?.length) {
+    $('#sql-result').innerHTML = `<div class="empty">${esc(result?.message || '执行成功')}</div>`;
+    $('#sql-summary').textContent = result?.message || '执行成功';
+    return;
+  }
+  $('#sql-result').innerHTML = `
+    <table>
+      <thead><tr>${result.columns.map((column) => `<th>${esc(column)}</th>`).join('')}</tr></thead>
+      <tbody>
+        ${result.rows.map((row) => `<tr>${result.columns.map((_, index) => `<td>${esc(row[index] ?? '')}</td>`).join('')}</tr>`).join('')}
+      </tbody>
+    </table>
+  `;
+  $('#sql-summary').textContent = result.message || `${result.rows.length} 行`;
+}
+
+async function runDdl(sql, successMessage) {
+  await call('mysql:execute', {
+    sql,
+    database: state.mysql.selectedDb,
+    config: readMysqlConfig()
+  });
+  toast(successMessage);
+  await loadMysqlMetadata();
+}
+
+function openCreateDatabaseModal() {
+  showModal({
+    title: '新建数据库',
+    body: field('name', '数据库名称', '', 'text', 'placeholder="例如 app_db"'),
+    onConfirm: async (form) => {
+      const name = formValue(form, 'name');
+      if (!/^[A-Za-z0-9_]+$/.test(name)) throw new Error('数据库名称只能包含字母、数字和下划线');
+      await runDdl(`CREATE DATABASE IF NOT EXISTS \`${name}\` DEFAULT CHARACTER SET utf8mb4`, '数据库已创建');
+      state.mysql.selectedDb = name;
+      return true;
+    }
+  });
+}
+
+function openCreateTableModal() {
+  if (!state.mysql.selectedDb) return toast('请先选择数据库', 'error');
+  showModal({
+    title: '新建数据表',
+    body: `
+      ${field('name', '表名', '', 'text', 'placeholder="例如 users"')}
+      <label class="field" style="margin-top:14px">
+        <span>建表 SQL（可留空使用简单模板）</span>
+        <textarea name="sql" class="code-editor" spellcheck="false" placeholder="id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL"></textarea>
+      </label>
+      <div class="hint">留空时创建包含 id、created_at 两个字段的简单表。</div>
+    `,
+    wide: true,
+    onConfirm: async (form) => {
+      const name = formValue(form, 'name');
+      if (!/^[A-Za-z0-9_]+$/.test(name)) throw new Error('表名只能包含字母、数字和下划线');
+      const columns = form.elements.sql.value.trim() || 'id INT AUTO_INCREMENT PRIMARY KEY,\ncreated_at DATETIME DEFAULT CURRENT_TIMESTAMP';
+      await runDdl(`CREATE TABLE IF NOT EXISTS \`${name}\` (${columns}) DEFAULT CHARSET=utf8mb4`, '数据表已创建');
+      return true;
+    }
+  });
+}
+
+async function handleTableAction(action) {
+  const table = state.mysql.selectedTable;
+  if (!table || !state.mysql.selectedDb) return toast('请先选择数据表', 'error');
+  if (action === 'rename') {
+    await showModal({
+      title: '重命名数据表',
+      body: field('name', '新表名', table),
+      onConfirm: async (form) => {
+        const next = formValue(form, 'name');
+        if (!/^[A-Za-z0-9_]+$/.test(next)) throw new Error('表名只能包含字母、数字和下划线');
+        await runDdl(`RENAME TABLE \`${table}\` TO \`${next}\``, '数据表已重命名');
+        state.mysql.selectedTable = next;
+        return true;
+      }
+    });
+  } else if (action === 'truncate') {
+    const yes = await confirmAction('清空数据表', `确定清空 ${table} 的全部数据吗？此操作不可撤销。`, '清空');
+    if (!yes) return;
+    await runDdl(`TRUNCATE TABLE \`${table}\``, '数据表已清空');
+  } else if (action === 'drop') {
+    const yes = await confirmAction('删除数据表', `确定删除 ${table} 吗？此操作不可撤销。`, '删除');
+    if (!yes) return;
+    state.mysql.selectedTable = '';
+    await runDdl(`DROP TABLE \`${table}\``, '数据表已删除');
+  }
+}
+
+/* ------------------------------ PHP ------------------------------ */
+
+function bindPhpEvents() {
+  $('#php-add').addEventListener('click', () => openPhpVersionModal());
+  $('#php-terminal').addEventListener('click', async () => {
+    try {
+      const result = await call('php:openTerminal');
+      toast(`已打开 CLI 终端，PATH 已加入 ${result.binDir}`);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+  $('#php-ini-save').addEventListener('click', async () => {
+    try {
+      const result = await call('php:saveIni', { content: $('#php-ini-editor').value });
+      $('#php-ini-path').textContent = result.path;
+      toast('php.ini 已保存');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+
+  $('#php-version-list').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-action]');
+    if (!button) return;
+    const version = state.config.php.versions.find((item) => item.id === button.dataset.id);
+    if (!version) return;
+    try {
+      if (button.dataset.action === 'active') {
+        await call('php:setVersion', { id: version.id });
+        toast(`已切换到 PHP ${version.name}`);
+        await loadPhp();
+      } else if (button.dataset.action === 'test') {
+        const info = await call('php:test', { phpPath: version.phpPath });
+        toast(info);
+      } else if (button.dataset.action === 'delete') {
+        const yes = await confirmAction('删除 PHP 版本', `确定从列表中移除 ${version.name} 吗？`, '删除');
+        if (!yes) return;
+        await call('php:removeVersion', { id: version.id });
+        toast('PHP 版本已移除');
+        await loadPhp();
+      }
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+}
+
+async function loadPhp() {
+  state.config = await call('app:getConfig');
+  renderPhpVersions();
+
+  const info = await call('php:cliInfo');
+  if (info.version) {
+    $('#php-active').innerHTML = `
+      <div>
+        <strong>PHP ${esc(info.version.name)}</strong>
+        <p>可执行文件：${esc(info.version.phpPath)}</p>
+        <p>CLI 启动器：${esc(info.executablePath)}</p>
+      </div>
+      <span class="badge">当前生效</span>
+    `;
+  } else {
+    $('#php-active').innerHTML = '<div class="muted">尚未配置 PHP 版本，请点击「添加版本」。</div>';
+  }
+
+  const ini = await call('php:getIni');
+  $('#php-ini-path').textContent = ini.path;
+  $('#php-ini-editor').value = ini.content || '';
+}
+
+function renderPhpVersions() {
+  const versions = state.config.php.versions || [];
+  if (!versions.length) {
+    $('#php-version-list').innerHTML = '<div class="empty">暂无 PHP 版本配置</div>';
+    return;
+  }
+  $('#php-version-list').innerHTML = versions.map((version) => {
+    const active = version.id === state.config.php.activeVersionId;
+    return `
+      <div class="version-card ${active ? 'active' : ''}">
+        <div class="version-title">
+          <strong>${esc(version.name)}</strong>
+          ${active ? '<span class="badge">使用中</span>' : ''}
+        </div>
+        <div class="version-path">php：${esc(version.phpPath)}<br />ini：${esc(version.iniPath || '默认 php.ini')}</div>
+        <div class="version-actions">
+          <button class="mini-btn" data-action="test" data-id="${esc(version.id)}">测试</button>
+          ${active ? '' : `<button class="mini-btn" data-action="active" data-id="${esc(version.id)}">切换</button>`}
+          <button class="mini-btn" data-action="delete" data-id="${esc(version.id)}">删除</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function openPhpVersionModal() {
+  showModal({
+    title: '添加 PHP 版本',
+    body: `
+      ${field('name', '版本名称', '', 'text', 'placeholder="例如 PHP 8.2"')}
+      ${field('phpPath', 'php.exe 路径', '', 'text', 'placeholder="C:/php/php-8.2/php.exe 或直接填写 php"')}
+      ${field('iniPath', 'php.ini 路径（可选）', '', 'text', 'placeholder="C:/php/php-8.2/php.ini"')}
+      <div class="hint">添加后可在版本卡片中点击「测试」验证路径，点击「切换」生成 CLI 启动器。</div>
+    `,
+    onConfirm: async (form) => {
+      const input = {
+        name: formValue(form, 'name'),
+        phpPath: formValue(form, 'phpPath'),
+        iniPath: formValue(form, 'iniPath')
+      };
+      await call('php:addVersion', input);
+      toast('PHP 版本已添加');
+      await loadPhp();
+      return true;
+    }
+  });
+}
+
+/* ------------------------------ Redis ------------------------------ */
+
+function bindRedisEvents() {
+  $('#redis-save-config').addEventListener('click', async () => {
+    try {
+      state.config = await call('app:updateConfig', { section: 'redis', patch: readRedisConfig() });
+      toast('Redis 配置已保存');
+      renderRedisConfig();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+
+  $('#redis-test').addEventListener('click', async () => {
+    try {
+      setStatus('#redis-connection-status', '正在连接...');
+      await call('redis:stats', { config: readRedisConfig() });
+      setStatus('#redis-connection-status', '连接成功');
+      toast('Redis 连接成功');
+      await refreshRedis();
+    } catch (error) {
+      setStatus('#redis-connection-status', error.message, true);
+    }
+  });
+
+  $('#redis-refresh').addEventListener('click', () => refreshRedis().catch((error) => toast(error.message, 'error')));
+  $('#redis-search').addEventListener('click', () => searchRedisKeys().catch((error) => toast(error.message, 'error')));
+  $('#redis-pattern').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') searchRedisKeys().catch((error) => toast(error.message, 'error'));
+  });
+
+  $('#redis-key-list').addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-key]');
+    if (!button) return;
+    await selectRedisKey(button.dataset.key);
+  });
+
+  $('#redis-add').addEventListener('click', () => openRedisSetModal());
+
+  $('#redis-delete').addEventListener('click', async () => {
+    if (!state.redis.selectedKey) return toast('请先选择键', 'error');
+    const yes = await confirmAction('删除键', `确定删除 Redis 键「${state.redis.selectedKey}」吗？`, '删除');
+    if (!yes) return;
+    try {
+      await call('redis:delete', { key: state.redis.selectedKey, config: readRedisConfig() });
+      state.redis.selectedKey = '';
+      $('#redis-detail').innerHTML = '<div class="empty">请选择左侧键查看内容</div>';
+      await searchRedisKeys();
+      toast('键已删除');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+}
+
+function readRedisConfig() {
+  return {
+    host: $('#redis-host').value.trim() || '127.0.0.1',
+    port: Number($('#redis-port').value) || 6379,
+    password: $('#redis-password').value,
+    database: Number($('#redis-database').value) || 0,
+    executable: $('#redis-executable').value.trim() || 'redis-cli'
+  };
+}
+
+function renderRedisConfig() {
+  const config = state.config?.redis;
+  if (!config) return;
+  $('#redis-host').value = config.host || '';
+  $('#redis-port').value = config.port || 6379;
+  $('#redis-password').value = config.password || '';
+  $('#redis-database').value = config.database || 0;
+  $('#redis-executable').value = config.executable || 'redis-cli';
+}
+
+async function refreshRedis() {
+  await Promise.all([loadRedisStats(), searchRedisKeys()]);
+}
+
+async function loadRedisStats() {
+  try {
+    const stats = await call('redis:stats', { config: readRedisConfig() });
+    setStatus('#redis-connection-status', `Redis ${stats.version} 已连接`);
+    $('#redis-stats').innerHTML = `
+      <div class="mini-stat"><span>键数量</span><strong>${esc(stats.keys)}</strong></div>
+      <div class="mini-stat"><span>内存占用</span><strong>${esc(stats.memory)}</strong></div>
+      <div class="mini-stat"><span>客户端连接</span><strong>${esc(stats.clients)}</strong></div>
+      <div class="mini-stat"><span>运行时间</span><strong>${formatUptime(stats.uptime)}</strong></div>
+    `;
+  } catch (error) {
+    setStatus('#redis-connection-status', error.message, true);
+    $('#redis-stats').innerHTML = `
+      <div class="mini-stat"><span>键数量</span><strong>—</strong></div>
+      <div class="mini-stat"><span>内存占用</span><strong>—</strong></div>
+      <div class="mini-stat"><span>客户端连接</span><strong>—</strong></div>
+      <div class="mini-stat"><span>运行时间</span><strong>—</strong></div>
+    `;
+    throw error;
+  }
+}
+
+function formatUptime(seconds) {
+  const value = Number(seconds) || 0;
+  if (value < 60) return `${value}s`;
+  if (value < 3600) return `${Math.floor(value / 60)}m`;
+  if (value < 86400) return `${Math.floor(value / 3600)}h`;
+  return `${Math.floor(value / 86400)}d`;
+}
+
+async function searchRedisKeys() {
+  state.redis.keys = await call('redis:keys', {
+    pattern: $('#redis-pattern').value.trim() || '*',
+    config: readRedisConfig()
+  });
+  $('#redis-key-count').textContent = `${state.redis.keys.length} 个键`;
+  $('#redis-key-list').innerHTML = state.redis.keys.length
+    ? state.redis.keys.map((key) => `
+        <button class="list-item ${key === state.redis.selectedKey ? 'active' : ''}" data-key="${esc(key)}">
+          <span>${esc(key)}</span>
+        </button>
+      `).join('')
+    : '<div class="empty">没有匹配的键</div>';
+}
+
+async function selectRedisKey(key) {
+  try {
+    const detail = await call('redis:keyDetail', { key, config: readRedisConfig() });
+    state.redis.selectedKey = key;
+    await searchRedisKeys();
+    const ttlText = detail.ttl === -1 ? '永久' : detail.ttl === -2 ? '已过期' : `${detail.ttl} 秒`;
+    let body = '';
+    if (detail.entries?.length) {
+      body = `
+        <table>
+          <thead><tr><th>${detail.type === 'zset' ? '成员' : '字段'}</th><th>值 / 分数</th></tr></thead>
+          <tbody>${detail.entries.map((entry) => `<tr><td>${esc(entry.field)}</td><td>${esc(entry.value)}</td></tr>`).join('')}</tbody>
+        </table>
+      `;
+    } else {
+      body = `<div class="detail-value">${esc(detail.value || '（空值）')}</div>`;
+    }
+    $('#redis-detail').innerHTML = `
+      <div class="detail-meta">
+        <span class="badge">${esc(key)}</span>
+        <span class="badge">类型 ${esc(detail.type)}</span>
+        <span class="badge">TTL ${esc(ttlText)}</span>
+      </div>
+      ${body}
+    `;
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function openRedisSetModal() {
+  showModal({
+    title: '新增 / 修改键值',
+    body: `
+      ${field('key', '键名', '', 'text', 'placeholder="例如 cache:user:1"')}
+      <label class="field" style="margin-top:14px">
+        <span>类型</span>
+        <select name="type">
+          <option value="string">String</option>
+          <option value="hash">Hash</option>
+          <option value="list">List</option>
+          <option value="set">Set</option>
+        </select>
+      </label>
+      ${field('field', '字段名（仅 Hash 需要）', '')}
+      <label class="field" style="margin-top:14px"><span>值</span><textarea name="value" class="code-editor" spellcheck="false" placeholder="输入内容"></textarea></label>
+      <div class="hint">List 使用 RPUSH 追加，Set 使用 SADD 添加，Hash 使用 HSET 写入字段。</div>
+    `,
+    onConfirm: async (form) => {
+      const input = {
+        key: formValue(form, 'key'),
+        type: formValue(form, 'type'),
+        field: formValue(form, 'field'),
+        value: form.elements.value.value,
+        config: readRedisConfig()
+      };
+      await call('redis:set', input);
+      state.redis.selectedKey = input.key;
+      await refreshRedis();
+      await selectRedisKey(input.key);
+      toast('键值已写入');
+      return true;
+    }
+  });
+}
+
+init();
