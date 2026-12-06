@@ -6,7 +6,7 @@
 
 - **单文件分发**：`dist/PHP集成开发环境.exe`，内置运行时约 494 MB，首次解压一次，后续复用缓存秒开。
 - **首启向导**：选择数据目录，自动生成 `nginx.conf`、`redis.conf`、`my.ini` 与 PHP ini。
-- **服务管理**：总览页卡片开关控制 PHP-CGI / Nginx / MySQL / Redis 启停；打开软件自动启动所有服务。
+- **服务管理**：总览页卡片开关控制 PHP-CGI / Nginx / MySQL / Redis 启停（含"启动中 / 停止中"状态）；打开软件自动启动所有服务，关闭软件前自动停止所有服务。
 - **网站管理**：新增 / 编辑站点并自动生成 Nginx vhost，支持 PHP 通用、静态站、SPA、Laravel、ThinkPHP、WordPress、反向代理；初始化数据目录后自动创建 `localhost:80` 的 PHP 探针站点。
 - **MySQL 管理**：数据库与表浏览、描述、SQL 执行、导入导出。
 - **PHP 管理**：内置 8.3 / 8.4 双版本切换、CLI 终端、常用扩展一键启停、php.ini 编辑。
@@ -167,6 +167,12 @@ npm run build:win
 4. 启动后 500 ms 校验进程存活，防止端口占用时误报成功。
 
 主进程在 `app.whenReady()` 且已有配置时立即触发；渲染层在 `enterApp()` 末尾也会调用并提示结果，两条路径共用同一个 Promise，不会重复启动。
+
+自动启动期间 `getAutoStartStatus()` 暴露每个服务的 `pending / starting / already / started / failed` 状态，渲染层通过 `service:autoStartStatus` 轮询，总览卡片会显示"启动中"并临时禁用开关；手动启停同样显示"启动中 / 停止中"。
+
+### 退出时停止服务
+
+主进程监听 `before-quit`，在真正退出前调用 `stopAllServices(rootDir)`，按与启动相反的顺序（`redis → mysql → nginx → php-cgi`）停止所有正在运行的服务，并再次探测确认进程退出，避免残留进程占用端口。整个过程带 30 秒超时保护，防止单个服务卡住导致无法退出；尚未完成自动启动时会先等待其结束再执行停止。
 
 ### 默认探针站点
 

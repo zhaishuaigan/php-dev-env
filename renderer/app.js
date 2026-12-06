@@ -18,7 +18,9 @@ const state = {
     keys: [],
     selectedKey: ''
   },
-  services: {}
+  services: {},
+  // 服务的临时状态：'starting' / 'stopping'，用于卡片显示"启动中/停止中"并禁用开关。
+  servicePending: {}
 };
 
 const VIEW_TITLES = {
@@ -241,9 +243,39 @@ async function enterApp() {
 
 async function autoStartServices() {
   toast('正在自动启动服务，首次初始化 MySQL 可能需要几十秒…');
+  // 后台主进程可能在界面加载前就已开始启动，这里轮询进度以实时显示"启动中"。
+  const poll = setInterval(async () => {
+    try {
+      const progress = await call('service:autoStartStatus');
+      let changed = false;
+      Object.entries(progress.services || {}).forEach(([name, status]) => {
+        const next = status === 'starting' ? 'starting' : undefined;
+        if (next && !state.servicePending[name]) {
+          state.servicePending[name] = next;
+          changed = true;
+        } else if (!next && state.servicePending[name] === 'starting') {
+          delete state.servicePending[name];
+          changed = true;
+        }
+      });
+      if (changed) renderServiceToggles();
+      if (!progress.active) clearInterval(poll);
+    } catch {
+      clearInterval(poll);
+    }
+  }, 400);
+
   try {
     const result = await call('service:autoStart');
-    if (result.skipped) return;
+    clearInterval(poll);
+    // 自动启动完成后清除临时状态，交给真实探测结果。
+    Object.keys(state.servicePending).forEach((name) => {
+      if (state.servicePending[name] === 'starting') delete state.servicePending[name];
+    });
+    if (result.skipped) {
+      renderServiceToggles();
+      return;
+    }
     const started = result.results.filter((item) => item.status === 'started');
     const already = result.results.filter((item) => item.status === 'already');
     const failed = result.results.filter((item) => item.status === 'failed');
@@ -252,10 +284,16 @@ async function autoStartServices() {
     if (already.length) parts.push(`${already.map((item) => item.label).join('、')} 已在运行`);
     if (parts.length) toast(parts.join('；'));
     failed.forEach((item) => toast(`${item.label} 自动启动失败：${item.error}`, 'error'));
+    renderServiceToggles();
     if (started.length || failed.length) {
       await Promise.allSettled([loadServices(), loadStats()]);
     }
   } catch (error) {
+    clearInterval(poll);
+    Object.keys(state.servicePending).forEach((name) => {
+      if (state.servicePending[name] === 'starting') delete state.servicePending[name];
+    });
+    renderServiceToggles();
     toast(`服务自动启动失败：${error.message}`, 'error');
   }
 }
@@ -309,14 +347,17 @@ function bindGlobalEvents() {
     const service = toggle.dataset.serviceToggle;
     const action = state.services[service]?.running ? 'stop' : 'start';
     try {
-      toggle.disabled = true;
+      state.servicePending[service] = action === 'start' ? 'starting' : 'stopping';
+      renderServiceToggles();
       if (service === 'mysql' && action === 'start') {
         toast('首次启动 MySQL 会初始化数据目录，可能需要几十秒');
       }
       const result = await call(`service:${action}`, { service });
+      delete state.servicePending[service];
       toast(`${result.name || service} 已${action === 'start' ? '启动' : '停止'}`);
       await Promise.all([loadServices(), loadStats()]);
     } catch (error) {
+      delete state.servicePending[service];
       toast(error.message, 'error');
       await loadServices().catch(() => {});
     }
@@ -415,13 +456,27 @@ function renderServiceToggles() {
     const toggle = document.querySelector(`[data-service-toggle="${key}"]`);
     const label = document.querySelector(`[data-service-state="${key}"]`);
     if (!toggle || !item) return;
+    const pending = state.servicePending[key];
     const running = Boolean(item.running);
     toggle.setAttribute('aria-checked', String(running));
-    toggle.disabled = false;
+    toggle.disabled = Boolean(pending);
+    if (pending) {
+      const text = pending === 'starting' ? '启动中' : '停止中';
+      toggle.setAttribute('aria-label', `${item.name || key} ${text}`);
+      toggle.title = `${item.name || key} ${text}，请稍候`;
+      if (label) {
+        label.textContent = text;
+        label.classList.add('pending');
+      }
+      return;
+    }
     const action = running ? '停止' : '启动';
     toggle.setAttribute('aria-label', `${action} ${item.name || key}`);
     toggle.title = `${item.name || key} ${running ? '运行中，点击停止' : '未运行，点击启动'}`;
-    if (label) label.textContent = running ? '运行中' : '未运行';
+    if (label) {
+      label.textContent = running ? '运行中' : '未运行';
+      label.classList.remove('pending');
+    }
   });
 }
 

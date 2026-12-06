@@ -758,6 +758,16 @@ tbody tr:hover {
   white-space: nowrap;
 }
 
+.service-state.pending {
+  color: var(--text-soft);
+  animation: service-pending 1.2s ease-in-out infinite;
+}
+
+@keyframes service-pending {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
 .switch {
   width: 38px;
   height: 22px;

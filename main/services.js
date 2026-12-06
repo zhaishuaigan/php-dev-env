@@ -1159,9 +1159,15 @@ async function serviceStatuses(rootDir) {
 const AUTO_START_ORDER = ['php', 'nginx', 'mysql', 'redis'];
 const AUTO_START_LABELS = { php: 'PHP-CGI', nginx: 'Nginx', mysql: 'MySQL', redis: 'Redis' };
 let autoStartPromise = null;
+// 供界面读取的自动启动进度：每个服务在启动期间为 'starting'，结束后为结果状态。
+let autoStartStatus = { active: false, services: {} };
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function setAutoStartState(name, state) {
+  autoStartStatus.services = { ...autoStartStatus.services, [name]: state };
 }
 
 async function runAutoStart(rootDir) {
@@ -1170,26 +1176,36 @@ async function runAutoStart(rootDir) {
     return { skipped: true, results: [] };
   }
 
+  autoStartStatus = { active: true, services: {} };
+  AUTO_START_ORDER.forEach((name) => setAutoStartState(name, 'pending'));
   const results = [];
-  for (const name of AUTO_START_ORDER) {
-    const label = AUTO_START_LABELS[name];
-    try {
-      const status = await probeService(rootDir, name);
-      if (status.running) {
-        results.push({ name, label, status: 'already', pid: status.pid || null, external: Boolean(status.external) });
-        continue;
+  try {
+    for (const name of AUTO_START_ORDER) {
+      const label = AUTO_START_LABELS[name];
+      try {
+        const status = await probeService(rootDir, name);
+        if (status.running) {
+          setAutoStartState(name, 'already');
+          results.push({ name, label, status: 'already', pid: status.pid || null, external: Boolean(status.external) });
+          continue;
+        }
+        setAutoStartState(name, 'starting');
+        const started = await startService(rootDir, name);
+        // 端口被占用或配置有误时，子进程会立即退出；这里确认它真的存活下来。
+        await sleep(500);
+        if (!isPidAlive(started.pid)) {
+          removeServicePid(rootDir, name);
+          throw new Error('进程启动后立即退出，请检查端口占用或运行日志');
+        }
+        setAutoStartState(name, 'started');
+        results.push({ name, label, status: 'started', pid: started.pid });
+      } catch (error) {
+        setAutoStartState(name, 'failed');
+        results.push({ name, label, status: 'failed', error: error?.message || String(error) });
       }
-      const started = await startService(rootDir, name);
-      // 端口被占用或配置有误时，子进程会立即退出；这里确认它真的存活下来。
-      await sleep(500);
-      if (!isPidAlive(started.pid)) {
-        removeServicePid(rootDir, name);
-        throw new Error('进程启动后立即退出，请检查端口占用或运行日志');
-      }
-      results.push({ name, label, status: 'started', pid: started.pid });
-    } catch (error) {
-      results.push({ name, label, status: 'failed', error: error?.message || String(error) });
     }
+  } finally {
+    autoStartStatus = { ...autoStartStatus, active: false };
   }
   return { skipped: false, results };
 }
@@ -1199,6 +1215,37 @@ function autoStartAll(rootDir) {
   if (!rootDir) return Promise.resolve({ skipped: true, results: [] });
   if (!autoStartPromise) autoStartPromise = runAutoStart(rootDir);
   return autoStartPromise;
+}
+
+function getAutoStartStatus() {
+  return { active: autoStartStatus.active, services: { ...autoStartStatus.services } };
+}
+
+// 退出前按逆序停止所有正在运行的内置服务（含外部实例），避免残留进程占用端口。
+async function stopAllServices(rootDir) {
+  if (!rootDir) return { results: [] };
+  // 若自动启动仍在进行，等待它结束，避免与停止动作竞争。
+  if (autoStartPromise) await autoStartPromise.catch(() => {});
+  const results = [];
+  for (const name of [...AUTO_START_ORDER].reverse()) {
+    const label = AUTO_START_LABELS[name];
+    try {
+      const status = await probeService(rootDir, name);
+      if (!status.running) {
+        results.push({ name, label, status: 'skipped' });
+        continue;
+      }
+      await stopService(rootDir, name);
+      // 停止命令返回后再探测一次，确认进程真的退出。
+      await sleep(300);
+      const after = await probeService(rootDir, name);
+      if (after.running) throw new Error('服务仍在运行');
+      results.push({ name, label, status: 'stopped' });
+    } catch (error) {
+      results.push({ name, label, status: 'failed', error: error?.message || String(error) });
+    }
+  }
+  return { results };
 }
 
 /* ------------------------------ 概览与工具 ------------------------------ */
@@ -1262,5 +1309,7 @@ module.exports = {
   stopService,
   serviceStatuses,
   autoStartAll,
+  getAutoStartStatus,
+  stopAllServices,
   getStats
 };

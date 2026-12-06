@@ -90,6 +90,21 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
+// 退出前先停止所有内置服务，避免残留进程占用端口。带超时保护，防止某个服务卡住导致无法退出。
+let quitting = false;
+app.on('before-quit', (event) => {
+  if (quitting) return;
+  const setup = readSetup();
+  if (!setup) return;
+  quitting = true;
+  event.preventDefault();
+  const cleanup = services.stopAllServices(setup.rootDir).catch((error) => {
+    console.warn('[shutdown]', error.message);
+  });
+  const timeout = new Promise((resolve) => setTimeout(resolve, 30000));
+  Promise.race([cleanup, timeout]).finally(() => app.quit());
+});
+
 /* ------------------------------ 基础 ------------------------------ */
 
 ipcMain.handle('app:getBootstrap', async () => {
@@ -198,6 +213,7 @@ ipcMain.handle('service:stop', async (event, payload = {}) =>
 );
 
 ipcMain.handle('service:autoStart', async () => services.autoStartAll(requireRoot()));
+ipcMain.handle('service:autoStartStatus', async () => services.getAutoStartStatus());
 
 /* ------------------------------ 网站管理 ------------------------------ */
 
