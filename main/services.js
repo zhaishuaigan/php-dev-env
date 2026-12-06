@@ -727,19 +727,58 @@ function phpCliInfo(rootDir) {
 
 async function openPhpTerminal(rootDir) {
   const info = phpCliInfo(rootDir);
-  const separator = process.platform === 'win32' ? ';' : ':';
-  const env = { ...process.env, PATH: `${info.binDir}${separator}${process.env.PATH || ''}` };
-  const shell = process.platform === 'win32' ? 'cmd.exe' : process.env.SHELL || '/bin/bash';
-  const args = process.platform === 'win32' ? ['/K', 'php', '-v'] : ['-l'];
-  const child = spawn(shell, args, {
+  const binDir = info.binDir;
+  configStore.ensureDir(binDir);
+
+  // 用户可能从未手动切换过版本，确保 php.bat / php.cmd 启动器存在
+  if (info.version && !fs.existsSync(path.join(binDir, 'php.bat'))) {
+    writePhpLauncher(rootDir, info.version);
+  }
+
+  if (process.platform === 'win32') {
+    const batPath = path.join(binDir, 'php-cli.bat');
+    const script = [
+      '@echo off',
+      `set "PATH=${binDir};%PATH%"`,
+      `cd /d "${rootDir}"`,
+      'title PHP CLI',
+      'echo --------------------------------------------',
+      `echo  PHP CLI ready - ${info.version?.name || 'PHP'}`,
+      `echo  PATH: ${binDir}`,
+      'echo  Type "exit" to close this window.',
+      'echo --------------------------------------------',
+      'echo.',
+      'php -v',
+      'echo.'
+    ].join('\r\n') + '\r\n';
+    fs.writeFileSync(batPath, script, 'utf8');
+
+    // 必须通过 start 创建带独立控制台的新窗口：
+    // 直接 spawn cmd /K + stdio:'ignore' 时 stdin 会变成 NUL，
+    // /K 读到 EOF 后立即退出，表现为「窗口一闪而过」。
+    const child = spawn(process.env.ComSpec || 'cmd.exe', [
+      '/C', 'start', 'PHP CLI', 'cmd.exe', '/K', batPath
+    ], {
+      cwd: rootDir,
+      env: { ...process.env, PATH: `${binDir};${process.env.PATH || ''}` },
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false
+    });
+    child.unref();
+    return { opened: true, binDir };
+  }
+
+  const shell = process.env.SHELL || '/bin/bash';
+  const child = spawn(shell, ['-l'], {
     cwd: rootDir,
-    env,
+    env: { ...process.env, PATH: `${binDir}:${process.env.PATH || ''}` },
     detached: true,
     stdio: 'ignore',
     windowsHide: false
   });
   child.unref();
-  return { opened: true, binDir: info.binDir };
+  return { opened: true, binDir };
 }
 
 function getPhpIni(rootDir) {
