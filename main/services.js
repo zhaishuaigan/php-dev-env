@@ -783,7 +783,7 @@ const PHP_EXTENSION_CATALOG = [
   { id: 'fileinfo', label: 'Fileinfo', description: '检测文件类型与 MIME', group: '文件' },
   { id: 'bcmath', label: 'BCMath', description: '任意精度数学计算', group: '常用' },
   { id: 'opcache', label: 'OPcache', description: '字节码缓存，显著提升 PHP 性能', group: '常用', directive: 'zend_extension' },
-  { id: 'redis', label: 'Redis', description: 'Redis 客户端扩展（需 PHP 自带或另行安装 DLL）', group: '常用' }
+  { id: 'redis', label: 'Redis', description: 'Redis 客户端扩展（内置 6.3.0）', group: '常用' }
 ];
 
 function phpExtensionDirective(item) {

@@ -221,20 +221,45 @@ default-character-set=utf8mb4
   fs.writeFileSync(path.join(rootDir, 'mysql', 'my.ini'), content, 'utf8');
 }
 
+function ensureRedisExtensionLine(content) {
+  if (/^\s*;?\s*(?:zend_)?extension\s*=\s*["']?(?:php_)?redis(?:\.dll)?["']?\s*(?:;.*)?$/im.test(content)) {
+    return content;
+  }
+  const lines = content.split(/\r?\n/);
+  const newline = content.includes('\r\n') ? '\r\n' : '\n';
+  let insertAt = -1;
+  lines.forEach((line, index) => {
+    if (/^\s*;?\s*(?:zend_)?extension\s*=/.test(line)) insertAt = index;
+  });
+  lines.splice(insertAt + 1, 0, 'extension=redis');
+  return lines.join(newline);
+}
+
 function preparePhpIni(version, rootDir) {
   const runtime = runtimeInfo();
   const target = path.join(rootDir, 'php', version.iniPathTemplate);
-  if (fs.existsSync(target)) return;
-  const source = path.join(runtime.root, 'php', version.id.replace('php-', ''), 'php.ini-development');
+  const phpDir = path.join(runtime.root, 'php', version.id.replace('php-', ''));
+  const hasRedisDll = fs.existsSync(path.join(phpDir, 'ext', 'php_redis.dll'));
+
+  if (fs.existsSync(target)) {
+    // 已存在的 ini：仅在完全没有 redis 配置行时补一次，尊重用户手动启停的状态。
+    if (!hasRedisDll) return;
+    const content = fs.readFileSync(target, 'utf8');
+    const updated = ensureRedisExtensionLine(content);
+    if (updated !== content) fs.writeFileSync(target, updated, 'utf8');
+    return;
+  }
+
+  const source = path.join(phpDir, 'php.ini-development');
   if (!fs.existsSync(source)) return;
   let content = fs.readFileSync(source, 'utf8');
-  const phpDir = path.join(runtime.root, 'php', version.id.replace('php-', ''));
   content = content.replace(/^\s*;?\s*extension_dir\s*=.*$/m, `extension_dir = "${toUnixPath(path.join(phpDir, 'ext'))}"`);
   // 只匹配行首紧邻分号的标准配置行，避免把说明文档里的 ";   extension=mysqli" 也启用造成重复加载。
   content = content.replace(/^;extension=(mysqli|pdo_mysql|mbstring|curl|openssl|intl)\b/gm, 'extension=$1');
   content = content.replace(/^\s*;?\s*date\.timezone\s*=.*$/m, 'date.timezone = Asia/Shanghai');
   content = content.replace(/^\s*;?\s*session\.save_path\s*=.*$/m, `session.save_path = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);
   content = content.replace(/^\s*;?\s*upload_tmp_dir\s*=.*$/m, `upload_tmp_dir = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);
+  if (hasRedisDll) content = ensureRedisExtensionLine(content);
   fs.writeFileSync(target, content, 'utf8');
 }
 

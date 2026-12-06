@@ -58,9 +58,11 @@ npm install
 | `runtime/php/8.3/php.exe` | PHP 8.3 CLI |
 | `runtime/php/8.3/php-cgi.exe` | PHP 8.3 FastCGI，站点解析 PHP 用 |
 | `runtime/php/8.3/php.ini-development` | 生成用户 ini 的模板 |
+| `runtime/php/8.3/ext/php_redis.dll` | Redis 扩展（8.3 NTS VS16 x64） |
 | `runtime/php/8.4/php.exe` | PHP 8.4 CLI |
 | `runtime/php/8.4/php-cgi.exe` | PHP 8.4 FastCGI，站点解析 PHP 用 |
 | `runtime/php/8.4/php.ini-development` | 生成用户 ini 的模板 |
+| `runtime/php/8.4/ext/php_redis.dll` | Redis 扩展（8.4 NTS VS17 x64） |
 | `runtime/redis/redis-server.exe` | Redis 服务端 |
 | `runtime/redis/redis-cli.exe` | Redis 客户端，同时用于服务探测与关闭 |
 | `runtime/redis/msys-*.dll` | Redis Windows 版依赖，须与 exe 同目录 |
@@ -72,6 +74,7 @@ npm install
 | Nginx | 1.30.8 | https://nginx.org/en/download.html → nginx/Windows 标签 |
 | MySQL | 8.4.13 | https://dev.mysql.com/downloads/mysql/ → MySQL Community Server，ZIP Archive |
 | PHP | 8.3.37 / 8.4.28 | https://windows.php.net/download/ → **NTS x64** 压缩包，保留 `php.ini-development` |
+| PHP Redis 扩展 | 6.3.0 | https://windows.php.net/downloads/pecl/releases/redis/6.3.0/ → 8.3 取 `8.3-nts-vs16-x64`、8.4 取 `8.4-nts-vs17-x64`，解压其中 `php_redis.dll` 到对应版本的 `ext/` |
 | Redis | 8.12.1 | https://github.com/redis-windows/redis-windows/releases/tag/8.12.1 → 含 MSYS DLL 的压缩包 |
 
 放置后的目录结构：
@@ -81,8 +84,8 @@ runtime/
 ├── nginx/          # nginx.exe、conf/mime.types 等
 ├── mysql/          # bin/ 下为 mysql、mysqld、mysqldump、mysqladmin
 ├── php/
-│   ├── 8.3/        # php.exe、php-cgi.exe、php.ini-development、ext/
-│   └── 8.4/
+│   ├── 8.3/        # php.exe、php-cgi.exe、php.ini-development、ext/（含 php_redis.dll）
+│   └── 8.4/        # 同上，ext/ 内放入匹配 8.4 的 php_redis.dll
 └── redis/          # redis-server.exe、redis-cli.exe、msys-*.dll
 ```
 
@@ -178,7 +181,7 @@ npm run build:win
 PHP 管理页的"常用扩展"通过 `php:listExtensions` / `php:setExtension` 操作当前激活版本的 `php.ini`：
 
 - 启用写入 `extension=xxx`，禁用改为 `;extension=xxx`；OPcache 使用 `zend_extension=opcache`。重复配置只会保留第一条生效。
-- 只有内置 PHP 的 `ext/` 目录中存在对应 DLL 时开关才可点击；例如内置 PHP 未附带 Redis 扩展时会显示"内置未提供"。
+- 只有内置 PHP 的 `ext/` 目录中存在对应 DLL 时开关才可点击；Redis 扩展已内置（6.3.0，8.3/8.4 各一份）并在初始化时默认启用，若未放置 DLL 则显示"内置未提供"。
 - 修改后如果 PHP-CGI 正在运行，会自动重启使配置立即生效；同时刷新下方 php.ini 编辑器内容。
 
 ### 增加一种内置服务
