@@ -109,19 +109,42 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-// 退出前先停止所有内置服务，避免残留进程占用端口。带超时保护，防止某个服务卡住导致无法退出。
+// 统一关闭流程：先逐个停止所有内置服务，等全部停止后再关闭窗口退出。
+// 用户在界面点关闭、系统关闭按钮、Alt+F4 等所有入口都汇聚到这里，避免窗口先消失、服务仍在跑。
 let quitting = false;
-app.on('before-quit', (event) => {
+let closed = false;
+
+function sendShutdown(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('app:shutdown', payload);
+  }
+}
+
+async function closeApplication() {
   if (quitting) return;
-  const setup = readSetup();
-  if (!setup) return;
   quitting = true;
-  event.preventDefault();
-  const cleanup = services.stopAllServices(setup.rootDir).catch((error) => {
+  const setup = readSetup();
+  if (!setup) {
+    closed = true;
+    app.quit();
+    return;
+  }
+  sendShutdown({ phase: 'start', total: 4 });
+  try {
+    await services.stopAllServices(setup.rootDir, (progress) => sendShutdown({ phase: 'progress', ...progress }));
+  } catch (error) {
     console.warn('[shutdown]', error.message);
-  });
-  const timeout = new Promise((resolve) => setTimeout(resolve, 30000));
-  Promise.race([cleanup, timeout]).finally(() => app.quit());
+  }
+  sendShutdown({ phase: 'done' });
+  // 停服完成后才可真正关闭窗口；给渲染进程一点时间显示完成态。
+  closed = true;
+  setTimeout(() => app.quit(), 250);
+}
+
+app.on('before-quit', (event) => {
+  if (closed) return;
+  event.preventDefault();
+  closeApplication();
 });
 
 /* ------------------------------ 基础 ------------------------------ */
@@ -144,8 +167,10 @@ ipcMain.handle('window:action', async (event, payload = {}) => {
   else if (action === 'maximize') {
     if (mainWindow.isMaximized()) mainWindow.unmaximize();
     else mainWindow.maximize();
-  } else if (action === 'close') mainWindow.close();
-  else throw new Error('不支持的窗口操作');
+  } else if (action === 'close') {
+    // 关闭前先停完所有服务，再由 closeApplication 触发退出。
+    closeApplication();
+  } else throw new Error('不支持的窗口操作');
   return { ok: true };
 });
 

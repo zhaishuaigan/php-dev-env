@@ -1539,17 +1539,25 @@ function resetAutoStart() {
 }
 
 // 退出前按逆序停止所有正在运行的内置服务（含外部实例），避免残留进程占用端口。
-async function stopAllServices(rootDir) {
+// onProgress 用于把每个服务的停止进度推给界面，便于在关窗前展示。
+async function stopAllServices(rootDir, onProgress = () => {}) {
   if (!rootDir) return { results: [] };
   // 若自动启动仍在进行，等待它结束，避免与停止动作竞争。
   if (autoStartPromise) await autoStartPromise.catch(() => {});
+  const names = [...AUTO_START_ORDER].reverse();
   const results = [];
-  for (const name of [...AUTO_START_ORDER].reverse()) {
+  for (let index = 0; index < names.length; index += 1) {
+    const name = names[index];
     const label = AUTO_START_LABELS[name];
+    const report = (payload) => {
+      try { onProgress({ name, label, index: index + 1, total: names.length, ...payload }); } catch { /* 忽略回调异常 */ }
+    };
+    report({ state: 'stopping' });
     try {
       const status = await probeService(rootDir, name);
       if (!status.running) {
         results.push({ name, label, status: 'skipped' });
+        report({ state: 'done', status: 'skipped' });
         continue;
       }
       await stopService(rootDir, name);
@@ -1558,8 +1566,11 @@ async function stopAllServices(rootDir) {
       const after = await probeService(rootDir, name);
       if (after.running) throw new Error('服务仍在运行');
       results.push({ name, label, status: 'stopped' });
+      report({ state: 'done', status: 'stopped' });
     } catch (error) {
-      results.push({ name, label, status: 'failed', error: error?.message || String(error) });
+      const message = error?.message || String(error);
+      results.push({ name, label, status: 'failed', error: message });
+      report({ state: 'done', status: 'failed', error: message });
     }
   }
   return { results };

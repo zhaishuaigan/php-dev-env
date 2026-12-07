@@ -19,5 +19,8 @@ contextBridge.exposeInMainWorld('stackdesk', {
   },
   onRuntimeProgress: (callback) => {
     ipcRenderer.on('app:runtimeProgress', (event, payload) => callback(payload));
+  },
+  onShutdown: (callback) => {
+    ipcRenderer.on('app:shutdown', (event, payload) => callback(payload));
   }
 });

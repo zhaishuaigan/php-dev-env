@@ -91,6 +91,57 @@ function bindRuntimeProgress() {
   });
 }
 
+// 关闭程序时展示停服进度遮罩：等所有服务停止后主进程才会真正关闭窗口。
+function bindShutdown() {
+  const serviceState = new Map();
+  window.stackdesk.onShutdown((payload = {}) => {
+    let overlay = $('#shutdown-overlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'shutdown-overlay';
+      overlay.className = 'shutdown-overlay hidden';
+      overlay.innerHTML = `
+        <div class="shutdown-card">
+          <div class="shutdown-spinner"></div>
+          <h2>正在停止服务</h2>
+          <p class="muted">正在安全关闭内置服务，全部停止后将自动退出，请勿强制关闭窗口。</p>
+          <div id="shutdown-list" class="shutdown-list"></div>
+        </div>`;
+      document.body.appendChild(overlay);
+    }
+    if (payload.phase === 'start') {
+      serviceState.clear();
+      overlay.classList.remove('hidden');
+      renderShutdownList(serviceState);
+      return;
+    }
+    if (payload.phase === 'progress') {
+      // state='stopping' 时 status 为空，先标记为停止中；state='done' 用具体结果。
+      serviceState.set(payload.name, {
+        label: payload.label,
+        status: payload.state === 'stopping' ? 'stopping' : (payload.status || 'stopped'),
+        error: payload.error || ''
+      });
+      renderShutdownList(serviceState);
+      return;
+    }
+    if (payload.phase === 'done') {
+      const list = $('#shutdown-list');
+      if (list) list.innerHTML = '<div class="shutdown-finished">所有服务已停止，正在退出…</div>';
+    }
+  });
+}
+
+function renderShutdownList(serviceState) {
+  const list = $('#shutdown-list');
+  if (!list) return;
+  const labels = { stopping: '停止中…', stopped: '已停止', skipped: '未运行', failed: '停止失败' };
+  list.innerHTML = Array.from(serviceState.entries()).map(([name, item]) => {
+    const text = item.status === 'failed' && item.error ? `${labels.failed}（${esc(item.error)}）` : (labels[item.status] || '处理中…');
+    return `<div class="shutdown-item ${esc(item.status || '')}"><span class="shutdown-name">${esc(item.label || name)}</span><span class="shutdown-status">${text}</span></div>`;
+  }).join('');
+}
+
 // 站点变更后，根据 Nginx 自动重载结果给出提示；Nginx 未运行（跳过）时保持安静。
 function notifyNginxReload(reload) {
   if (!reload || reload.skipped) return;
@@ -228,6 +279,7 @@ async function init() {
     bindGlobalEvents();
     bindWindowEvents();
     bindRuntimeProgress();
+    bindShutdown();
     if (state.bootstrap.initialized) {
       await enterApp();
     } else {

@@ -1299,6 +1299,93 @@ tbody tr:hover {
   vertical-align: middle;
 }
 
+/* 关闭程序时的停服进度遮罩，覆盖整个界面直到所有服务停止。 */
+.shutdown-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.shutdown-card {
+  width: min(460px, 100%);
+  padding: 28px 30px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: 0 24px 70px var(--shadow);
+  text-align: center;
+}
+
+.shutdown-card h2 {
+  margin: 14px 0 8px;
+  font-size: 19px;
+}
+
+.shutdown-card .muted {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.shutdown-spinner {
+  width: 38px;
+  height: 38px;
+  margin: 0 auto;
+  border: 3px solid var(--line-strong);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: shutdown-spin 0.9s linear infinite;
+}
+
+@keyframes shutdown-spin {
+  to { transform: rotate(360deg); }
+}
+
+.shutdown-list {
+  margin-top: 20px;
+  text-align: left;
+  border-top: 1px solid var(--line);
+}
+
+.shutdown-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.shutdown-name {
+  color: var(--text-soft);
+}
+
+.shutdown-status {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.shutdown-item.stopping .shutdown-status {
+  color: var(--text);
+  animation: service-pending 1.2s ease-in-out infinite;
+}
+
+.shutdown-item.failed .shutdown-status {
+  color: #e5484d;
+}
+
+.shutdown-finished {
+  padding: 16px 2px 2px;
+  color: var(--text);
+  font-weight: 600;
+  font-size: 13px;
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
