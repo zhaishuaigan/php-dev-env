@@ -656,6 +656,23 @@ tbody tr:hover {
   border-color: var(--text-soft);
 }
 
+.root-link {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  word-break: break-all;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.root-link:hover {
+  color: var(--text);
+}
+
 .empty {
   padding: 36px 18px;
   text-align: center;

@@ -525,6 +525,15 @@ function bindSiteEvents() {
   $('#site-framework-filter').addEventListener('change', renderSites);
 
   $('#site-list').addEventListener('click', async (event) => {
+    const rootLink = event.target.closest('[data-open-root]');
+    if (rootLink) {
+      try {
+        await call('app:openPath', { path: rootLink.dataset.openRoot });
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+      return;
+    }
     const button = event.target.closest('button[data-action]');
     if (!button) return;
     const site = state.sites.find((item) => item.id === button.dataset.id);
@@ -601,7 +610,7 @@ function renderSites() {
             <td><strong>${esc(site.name)}</strong><div class="muted small">${esc(site.notes || '')}</div></td>
             <td>${esc(site.domain)}:${esc(site.port)}</td>
             <td>${esc(state.frameworks[site.framework]?.label || site.framework)}</td>
-            <td class="muted small">${esc(site.root)}</td>
+            <td class="muted small"><button class="root-link" type="button" data-open-root="${esc(site.root)}" title="在资源管理器中打开">${esc(site.root)}</button></td>
             <td>${site.enabled === false ? '停用' : '启用'}</td>
             <td>
               <div class="row-actions">
