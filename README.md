@@ -9,7 +9,7 @@
 - **服务管理**：总览页卡片开关控制 PHP-CGI / Nginx / MySQL / Redis 启停（含"启动中 / 停止中"状态）；打开软件自动启动所有服务，关闭软件前自动停止所有服务。Redis 启动前会探测端口：若默认 6379 被占用或被 Windows 保留（Hyper-V/WSL2 会保留一段动态端口，导致 `bind: Permission denied`），会自动切换到可用端口（如 16379）并同步更新 `redis.conf` 与客户端连接配置，界面会提示实际端口。
 - **网站管理**：新增 / 编辑站点并自动生成 Nginx vhost，支持 PHP 通用、静态站、SPA、Laravel、ThinkPHP、WordPress、反向代理；操作列可一键「在浏览器中打开」站点，点击根目录可在资源管理器中打开；初始化数据目录后自动创建 `localhost:80` 的 PHP 探针站点。新增 / 编辑 / 保存配置 / 启用停用 / 删除站点后会自动重载 Nginx 使配置立即生效（Nginx 未运行时跳过，下次启动生效；配置有误时站点照常保存并提示重载失败）。
 - **MySQL 管理**：数据库与表浏览、描述、SQL 执行、导入导出。
-- **PHP 管理**：内置 8.3 / 8.4 双版本切换、PHP 官方下载入口、选择 Zip 压缩包一键导入新版本、CLI 终端、常用扩展一键启停、php.ini 编辑。
+- **PHP 管理**：内置 8.3 / 8.4 双版本切换（切换后自动重启 PHP-CGI）、PHP 官方下载入口、选择 Zip 压缩包一键导入新版本、CLI 终端、常用扩展一键启停、php.ini 编辑。
 - **Redis 管理**：键扫描、查看、统计、增删改。
 - **界面**：无边框窗口、明暗主题、圆形细滚动条。
 
@@ -183,6 +183,15 @@ npm run build:win
 - 首次创建 `<数据目录>/www/localhost/index.php`，并注册 `localhost:80` 的 PHP 通用站点，vhost 走 `127.0.0.1:9000`。
 - 标记文件 `<数据目录>/config/default-site.json` 记录已初始化；用户后续删除站点不会在下次启动又自动重建。
 - 若数据目录里已有 `localhost:80` 站点，则不覆盖用户配置，只写入标记文件。
+
+### PHP 版本切换与自动重启
+
+`php:setVersion` 在写入 `activeVersionId` 和 CLI 启动器后，会调用 `restartPhpServiceIfRunning(rootDir)`：
+
+- PHP-CGI 正在运行时先 `stopService('php')` 再 `startService('php')`，等待 400 ms 后再次探测 PID，确认新进程存活；由于 `startService()` 按最新的 `activeVersionId` 选择 `php-cgi.exe`，站点会立刻改用新版本。
+- PHP-CGI 未运行时保持用户当前状态，不主动拉起；界面提示"未运行，无需重启"。
+- 删除当前激活版本会自动切换到列表中的第一个版本，同样会重启。重启失败会返回 `restartError` 并在界面以错误 toast 提示，但版本切换本身不会回滚。
+- 扩展启停复用同一个重启助手，避免两处逻辑不一致。
 
 ### PHP 扩展管理
 

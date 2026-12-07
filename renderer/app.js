@@ -1128,8 +1128,13 @@ function bindPhpEvents() {
     if (!version) return;
     try {
       if (button.dataset.action === 'active') {
-        await call('php:setVersion', { id: version.id });
-        toast(`已切换到 ${version.name}`);
+        const result = await call('php:setVersion', { id: version.id });
+        const extra = [];
+        if (result.restarted) extra.push('PHP-CGI 已自动重启');
+        if (result.skipped) extra.push('PHP-CGI 未运行，无需重启');
+        if (result.restartError) extra.push(`重启失败：${result.restartError}`);
+        toast(`已切换到 ${version.name}${extra.length ? `，${extra.join('；')}` : ''}`,
+          result.restartError ? 'error' : 'info');
         await loadPhp();
       } else if (button.dataset.action === 'test') {
         const info = await call('php:test', { phpPath: version.phpPath });
@@ -1137,8 +1142,12 @@ function bindPhpEvents() {
       } else if (button.dataset.action === 'delete') {
         const yes = await confirmAction('删除 PHP 版本', `确定从列表中移除 ${version.name} 吗？`, '删除');
         if (!yes) return;
-        await call('php:removeVersion', { id: version.id });
-        toast('PHP 版本已移除');
+        const result = await call('php:removeVersion', { id: version.id });
+        const extra = [];
+        if (result.restarted) extra.push('PHP-CGI 已自动重启');
+        if (result.restartError) extra.push(`重启失败：${result.restartError}`);
+        toast(`PHP 版本已移除${extra.length ? `，${extra.join('；')}` : ''}`,
+          result.restartError ? 'error' : 'info');
         await loadPhp();
       }
     } catch (error) {

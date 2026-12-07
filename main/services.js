@@ -733,7 +733,7 @@ function writePhpLauncher(rootDir, version) {
   return binDir;
 }
 
-function addPhpVersion(rootDir, input) {
+async function addPhpVersion(rootDir, input) {
   const config = configStore.readConfig(rootDir);
   const version = normalizeVersion(input);
   if (config.php.versions.some((item) => item.name === version.name)) {
@@ -742,7 +742,7 @@ function addPhpVersion(rootDir, input) {
   config.php.versions.push(version);
   configStore.writeConfig(rootDir, config);
   if (!config.php.activeVersionId) {
-    setPhpVersion(rootDir, version.id);
+    await setPhpVersion(rootDir, version.id);
   }
   return version;
 }
@@ -896,7 +896,7 @@ async function importPhpArchive(rootDir, archivePath, installRoot, onProgress) {
     };
     // 用压缩包自带的 php.ini-development 生成独立 ini；目录与路径均指向导入后的实际位置。
     configStore.preparePhpIni(imported, rootDir);
-    addPhpVersion(rootDir, imported);
+    await addPhpVersion(rootDir, imported);
     report('导入完成');
     return { version: imported, method, iniPath: imported.iniPath, phpDir: targetDir };
   } finally {
@@ -908,25 +908,56 @@ async function importPhpArchive(rootDir, archivePath, installRoot, onProgress) {
   }
 }
 
-function removePhpVersion(rootDir, id) {
+async function removePhpVersion(rootDir, id) {
   const config = configStore.readConfig(rootDir);
   const version = config.php.versions.find((item) => item.id === id);
   if (!version) throw new Error('PHP 版本不存在');
+  const wasActive = config.php.activeVersionId === id;
   config.php.versions = config.php.versions.filter((item) => item.id !== id);
-  if (config.php.activeVersionId === id) config.php.activeVersionId = '';
+  if (wasActive) config.php.activeVersionId = '';
   configStore.writeConfig(rootDir, config);
-  if (config.php.versions.length) setPhpVersion(rootDir, config.php.versions[0].id);
+  if (wasActive && config.php.versions.length) {
+    // 删除当前版本会自动切到第一个可用版本，同样需要让 PHP-CGI 跟随新版本重启。
+    const switched = await setPhpVersion(rootDir, config.php.versions[0].id);
+    return { id, restarted: switched.restarted, restartError: switched.restartError };
+  }
   return { id };
 }
 
-function setPhpVersion(rootDir, id) {
+// PHP-CGI 正在运行时先停后启，确保 fastcgi 9000 由新版本的 php-cgi.exe 提供。
+// 未运行时保持用户当前状态，不主动拉起服务。
+async function restartPhpServiceIfRunning(rootDir) {
+  let before;
+  try {
+    before = await probeService(rootDir, 'php');
+  } catch (error) {
+    return { restarted: false, skipped: false, restartError: error.message || String(error) };
+  }
+  if (!before.running) return { restarted: false, skipped: true, restartError: '' };
+
+  try {
+    await stopService(rootDir, 'php');
+    await startService(rootDir, 'php');
+    // php-cgi 若端口绑定失败会立刻退出，等待一小段时间再确认进程仍存活。
+    await sleep(400);
+    const after = await probeService(rootDir, 'php');
+    if (!after.running) throw new Error('PHP-CGI 启动后未保持运行，请检查 9000 端口是否被占用');
+    return { restarted: true, skipped: false, restartError: '' };
+  } catch (error) {
+    return { restarted: false, skipped: false, restartError: error.message || String(error) };
+  }
+}
+
+async function setPhpVersion(rootDir, id) {
   const config = configStore.readConfig(rootDir);
   const version = config.php.versions.find((item) => item.id === id);
   if (!version) throw new Error('PHP 版本不存在');
   config.php.activeVersionId = id;
   configStore.writeConfig(rootDir, config);
   const binDir = writePhpLauncher(rootDir, version);
-  return { version, binDir };
+  // 先写配置再重启：startService() 会按新的 activeVersionId 选择 php-cgi.exe。
+  const restart = await restartPhpServiceIfRunning(rootDir);
+  return { version, binDir, ...restart };
 }
 
 function phpCliInfo(rootDir) {
@@ -1138,20 +1169,8 @@ async function setPhpExtension(rootDir, id, enabled) {
   fs.writeFileSync(iniPath, lines.join(newline), 'utf8');
 
   // PHP-CGI 正在运行时必须重启，否则探针与站点仍用旧配置。
-  let restarted = false;
-  let restartError = '';
-  try {
-    const status = await probeService(rootDir, 'php');
-    if (status.running) {
-      await stopService(rootDir, 'php');
-      await startService(rootDir, 'php');
-      await sleep(300);
-      restarted = true;
-    }
-  } catch (error) {
-    restartError = error.message || String(error);
-  }
-  return { id, enabled: Boolean(enabled), iniPath, restarted, restartError };
+  const restart = await restartPhpServiceIfRunning(rootDir);
+  return { id, enabled: Boolean(enabled), iniPath, ...restart };
 }
 
 /* ------------------------------ 内置服务控制 ------------------------------ */
