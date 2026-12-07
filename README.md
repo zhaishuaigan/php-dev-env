@@ -7,7 +7,7 @@
 - **单文件分发**：`dist/PHP集成开发环境.exe`，内置运行时约 494 MB，首次解压一次，后续复用缓存秒开。
 - **首启向导**：选择数据目录，自动生成 `nginx.conf`、`redis.conf`、`my.ini` 与 PHP ini。
 - **服务管理**：总览页卡片开关控制 PHP-CGI / Nginx / MySQL / Redis 启停（含"启动中 / 停止中"状态）；打开软件自动启动所有服务，关闭软件前自动停止所有服务。
-- **网站管理**：新增 / 编辑站点并自动生成 Nginx vhost，支持 PHP 通用、静态站、SPA、Laravel、ThinkPHP、WordPress、反向代理；初始化数据目录后自动创建 `localhost:80` 的 PHP 探针站点。
+- **网站管理**：新增 / 编辑站点并自动生成 Nginx vhost，支持 PHP 通用、静态站、SPA、Laravel、ThinkPHP、WordPress、反向代理；操作列可一键「在浏览器中打开」站点；初始化数据目录后自动创建 `localhost:80` 的 PHP 探针站点。
 - **MySQL 管理**：数据库与表浏览、描述、SQL 执行、导入导出。
 - **PHP 管理**：内置 8.3 / 8.4 双版本切换、CLI 终端、常用扩展一键启停、php.ini 编辑。
 - **Redis 管理**：键扫描、查看、统计、增删改。

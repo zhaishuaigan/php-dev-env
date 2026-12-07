@@ -530,7 +530,14 @@ function bindSiteEvents() {
     const site = state.sites.find((item) => item.id === button.dataset.id);
     if (!site) return;
     try {
-      if (button.dataset.action === 'edit') openSiteModal(site);
+      if (button.dataset.action === 'open') {
+        const domain = String(site.domain || 'localhost').trim() || 'localhost';
+        const port = Number(site.port) || 80;
+        const host = domain.includes('://') ? domain : `http://${domain}`;
+        const url = port === 80 ? `${host}/` : `${host}:${port}/`;
+        await call('app:openUrl', { url });
+        toast(`已在浏览器中打开 ${url}`);
+      } else if (button.dataset.action === 'edit') openSiteModal(site);
       else if (button.dataset.action === 'vhost') openVhostModal(site);
       else if (button.dataset.action === 'toggle') {
         await call('site:toggle', { id: site.id });
@@ -598,6 +605,7 @@ function renderSites() {
             <td>${site.enabled === false ? '停用' : '启用'}</td>
             <td>
               <div class="row-actions">
+                <button class="mini-btn open-btn" data-action="open" data-id="${esc(site.id)}">在浏览器中打开</button>
                 <button class="mini-btn" data-action="edit" data-id="${esc(site.id)}">编辑</button>
                 <button class="mini-btn" data-action="vhost" data-id="${esc(site.id)}">配置</button>
                 <button class="mini-btn" data-action="toggle" data-id="${esc(site.id)}">${site.enabled === false ? '启用' : '停用'}</button>

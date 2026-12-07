@@ -203,6 +203,22 @@ ipcMain.handle('app:openPath', async (event, payload = {}) => {
   return { opened: target };
 });
 
+// 在系统默认浏览器中打开站点地址，仅允许 http/https 协议。
+ipcMain.handle('app:openUrl', async (event, payload = {}) => {
+  const url = String(payload.url || '').trim();
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('无效的站点地址');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('仅支持打开 http / https 地址');
+  }
+  await shell.openExternal(url);
+  return { opened: url };
+});
+
 ipcMain.handle('app:getConfig', async () => configStore.readConfig(requireRoot()));
 
 ipcMain.handle('app:updateConfig', async (event, payload = {}) => {

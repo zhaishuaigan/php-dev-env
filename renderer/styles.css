@@ -646,6 +646,16 @@ tbody tr:hover {
   border-color: var(--line-strong);
 }
 
+.mini-btn.open-btn {
+  color: var(--text);
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+.mini-btn.open-btn:hover {
+  border-color: var(--text-soft);
+}
+
 .empty {
   padding: 36px 18px;
   text-align: center;
