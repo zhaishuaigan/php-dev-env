@@ -72,6 +72,13 @@ function setStatus(selector, text, isError = false) {
   element.classList.toggle('error-text', isError);
 }
 
+// 站点变更后，根据 Nginx 自动重载结果给出提示；Nginx 未运行（跳过）时保持安静。
+function notifyNginxReload(reload) {
+  if (!reload || reload.skipped) return;
+  if (reload.reloaded) toast(reload.message || 'Nginx 已自动重载');
+  else toast(reload.message || 'Nginx 重载失败', 'error');
+}
+
 function showModal({ title, body, submitText = '保存', wide = false, onConfirm }) {
   return new Promise((resolve) => {
     const root = $('#modal-root');
@@ -549,14 +556,16 @@ function bindSiteEvents() {
       } else if (button.dataset.action === 'edit') openSiteModal(site);
       else if (button.dataset.action === 'vhost') openVhostModal(site);
       else if (button.dataset.action === 'toggle') {
-        await call('site:toggle', { id: site.id });
+        const result = await call('site:toggle', { id: site.id });
         toast(site.enabled === false ? '站点已启用' : '站点已停用');
+        notifyNginxReload(result.reload);
         await loadSites();
       } else if (button.dataset.action === 'delete') {
         const yes = await confirmAction('删除站点', `确定删除站点「${site.name}」及其配置文件吗？`, '删除');
         if (!yes) return;
-        await call('site:delete', { id: site.id });
+        const result = await call('site:delete', { id: site.id });
         toast('站点已删除');
+        notifyNginxReload(result.reload);
         await loadSites();
       }
     } catch (error) {
@@ -688,9 +697,11 @@ function openSiteModal(site = null) {
         notes: formValue(form, 'notes'),
         customConfig: form.elements.customConfig.value
       };
-      if (editing) await call('site:update', { id: site.id, input });
-      else await call('site:add', input);
+      const result = editing
+        ? await call('site:update', { id: site.id, input })
+        : await call('site:add', input);
       toast(editing ? '站点已更新' : '站点已创建');
+      notifyNginxReload(result.reload);
       await loadSites();
       return true;
     }
@@ -705,11 +716,12 @@ async function openVhostModal(site) {
     wide: true,
     submitText: '保存配置',
     onConfirm: async (form) => {
-      await call('site:update', {
+      const result = await call('site:update', {
         id: site.id,
         input: { customConfig: form.elements.vhost.value }
       });
       toast('Nginx 配置已保存');
+      notifyNginxReload(result.reload);
       await loadSites();
       return true;
     }

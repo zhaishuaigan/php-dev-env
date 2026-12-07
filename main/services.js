@@ -631,6 +631,26 @@ async function nginxAction(rootDir, action) {
   throw new Error('不支持的 Nginx 操作');
 }
 
+// 站点变更后重载 Nginx：正在运行时立即 reload，未运行则跳过（配置在下次启动时生效）。
+// 重载失败不抛出，随操作结果一并返回给 UI 提示，避免回滚已保存的站点配置。
+async function reloadNginxIfRunning(rootDir) {
+  let probe;
+  try {
+    probe = await probeService(rootDir, 'nginx');
+  } catch (error) {
+    return { reloaded: false, skipped: true, message: `无法检测 Nginx 状态，已跳过重载：${error.message}` };
+  }
+  if (!probe.running) {
+    return { reloaded: false, skipped: true, message: 'Nginx 未运行，配置将在下次启动时生效' };
+  }
+  try {
+    await nginxAction(rootDir, 'reload');
+    return { reloaded: true, skipped: false, message: 'Nginx 已自动重载' };
+  } catch (error) {
+    return { reloaded: false, skipped: false, message: `Nginx 重载失败：${error.message}` };
+  }
+}
+
 /* ------------------------------ PHP ------------------------------ */
 
 function normalizeVersion(input, existing) {
@@ -1340,6 +1360,7 @@ module.exports = {
   toggleSite,
   ensureDefaultSite,
   nginxAction,
+  reloadNginxIfRunning,
   testPhp,
   addPhpVersion,
   removePhpVersion,

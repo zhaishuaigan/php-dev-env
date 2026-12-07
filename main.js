@@ -251,14 +251,30 @@ ipcMain.handle('service:autoStartStatus', async () => services.getAutoStartStatu
 
 /* ------------------------------ 网站管理 ------------------------------ */
 
+// 站点变更（新增/编辑/配置/启停/删除）后统一重载 Nginx，并把重载结果随站点数据返回给 UI。
+async function withNginxReload(rootDir, result) {
+  const reload = await services.reloadNginxIfRunning(rootDir);
+  return { ...result, reload };
+}
+
 ipcMain.handle('site:list', async () => services.listSites(requireRoot()));
 ipcMain.handle('site:frameworks', async () => services.FRAMEWORKS);
-ipcMain.handle('site:add', async (event, payload) => services.addSite(requireRoot(), payload));
-ipcMain.handle('site:update', async (event, payload = {}) =>
-  services.updateSite(requireRoot(), payload.id, payload.input)
-);
-ipcMain.handle('site:delete', async (event, payload) => services.deleteSite(requireRoot(), payload.id));
-ipcMain.handle('site:toggle', async (event, payload) => services.toggleSite(requireRoot(), payload.id));
+ipcMain.handle('site:add', async (event, payload) => {
+  const rootDir = requireRoot();
+  return withNginxReload(rootDir, services.addSite(rootDir, payload));
+});
+ipcMain.handle('site:update', async (event, payload = {}) => {
+  const rootDir = requireRoot();
+  return withNginxReload(rootDir, services.updateSite(rootDir, payload.id, payload.input));
+});
+ipcMain.handle('site:delete', async (event, payload) => {
+  const rootDir = requireRoot();
+  return withNginxReload(rootDir, services.deleteSite(rootDir, payload.id));
+});
+ipcMain.handle('site:toggle', async (event, payload) => {
+  const rootDir = requireRoot();
+  return withNginxReload(rootDir, services.toggleSite(rootDir, payload.id));
+});
 ipcMain.handle('site:vhost', async (event, payload) => {
   const site = services.listSites(requireRoot()).find((item) => item.id === payload.id);
   if (!site) throw new Error('站点不存在');
