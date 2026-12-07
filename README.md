@@ -55,17 +55,23 @@ npm install
 | `runtime/mysql/bin/mysql.exe` | MySQL 客户端 |
 | `runtime/mysql/bin/mysqldump.exe` | 导出工具 |
 | `runtime/mysql/bin/mysqladmin.exe` | 关闭服务用 |
+| `runtime/mysql/bin/MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | MySQL 依赖的 VC++ 2015-2022 运行库（x64），须与 mysqld.exe 同目录 |
 | `runtime/php/8.3/php.exe` | PHP 8.3 CLI |
 | `runtime/php/8.3/php-cgi.exe` | PHP 8.3 FastCGI，站点解析 PHP 用 |
 | `runtime/php/8.3/php.ini-development` | 生成用户 ini 的模板 |
 | `runtime/php/8.3/ext/php_redis.dll` | Redis 扩展（8.3 NTS VS16 x64） |
+| `runtime/php/8.3/MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | PHP 8.3 依赖的 VC++ 运行库，须与 php.exe 同目录 |
 | `runtime/php/8.4/php.exe` | PHP 8.4 CLI |
 | `runtime/php/8.4/php-cgi.exe` | PHP 8.4 FastCGI，站点解析 PHP 用 |
 | `runtime/php/8.4/php.ini-development` | 生成用户 ini 的模板 |
 | `runtime/php/8.4/ext/php_redis.dll` | Redis 扩展（8.4 NTS VS17 x64） |
+| `runtime/php/8.4/MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | PHP 8.4 依赖的 VC++ 运行库，须与 php.exe 同目录 |
+| `runtime/vc-runtime/MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | VC++ 运行库母版；手动添加/导入的 PHP 版本由程序自动从此处补齐 |
 | `runtime/redis/redis-server.exe` | Redis 服务端 |
 | `runtime/redis/redis-cli.exe` | Redis 客户端，同时用于服务探测与关闭 |
 | `runtime/redis/msys-*.dll` | Redis Windows 版依赖，须与 exe 同目录 |
+
+> **关于 VC++ 运行库**：mysqld.exe 与 php.exe / php-cgi.exe 均依赖 VC++ 2015-2022 Redistributable（x64）。若目标机器未安装该运行库，缺少 dll 时启动会直接以退出码 `3221225781`（`0xC0000135`，STATUS_DLL_NOT_FOUND）失败。本项目已把这三个 dll 内置到各可执行文件同目录，因此**无需在目标机器额外安装运行库**。若自行更换 MySQL/PHP 版本，请把对应 dll 一并放到新 exe 同目录；手动添加或 Zip 导入的 PHP 版本，程序会在添加/启动时自动从 `runtime/vc-runtime/` 补齐缺失的 dll。这三个 dll 位于开发机 `C:\Windows\System32\`（x64）。
 
 下载渠道（本项目对应版本）：
 

@@ -65,6 +65,9 @@ function runtimeInfo(rootDir) {
   return {
     root,
     available: fs.existsSync(root),
+    // VC++ 2015-2022 运行库母版：内置 PHP / MySQL 已随 runtime 分发，
+    // 用户手动添加或导入的 PHP 版本需要从中补齐，避免干净系统报 0xC0000135。
+    vcRuntimeDir: path.join(bundledRuntimeRoot(), 'vc-runtime'),
     nginx: {
       root: bundled(rootDir, 'nginx') || path.join(root, 'nginx'),
       executable: bundledExecutable(rootDir, 'nginx', ['nginx', 'nginx.exe']),

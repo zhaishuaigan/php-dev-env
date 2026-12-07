@@ -637,6 +637,34 @@ async function reloadNginxIfRunning(rootDir) {
 
 /* ------------------------------ PHP ------------------------------ */
 
+// PHP / MySQL 的可执行文件依赖 VC++ 2015-2022 运行库。
+// 用户手动添加/导入的 PHP 目录、以及旧版本复制出来的工作目录 runtime 副本
+// 可能不含这些 dll，在干净系统（未装 VC++ Redistributable）上会以 0xC0000135
+// （STATUS_DLL_NOT_FOUND）启动失败。此处从内置母版补齐缺失的 dll。
+const VC_RUNTIME_DLLS = ['MSVCP140.dll', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll'];
+
+function ensureVcRuntime(rootDir, executable) {
+  if (process.platform !== 'win32' || !executable) return { copied: [], missingSource: false };
+  const runtime = configStore.runtimeInfo(rootDir);
+  const sourceDir = runtime.vcRuntimeDir;
+  const targetDir = path.dirname(executable);
+  const copied = [];
+  let missingSource = false;
+  for (const dll of VC_RUNTIME_DLLS) {
+    const target = path.join(targetDir, dll);
+    if (fs.existsSync(target)) continue; // 不覆盖已有的（可能更新的）运行库
+    const source = path.join(sourceDir, dll);
+    if (!fs.existsSync(source)) {
+      missingSource = true;
+      continue;
+    }
+    configStore.ensureDir(targetDir);
+    fs.copyFileSync(source, target);
+    copied.push(dll);
+  }
+  return { copied, missingSource };
+}
+
 function normalizeVersion(input, existing) {
   const version = {
     ...(existing || {}),
@@ -687,6 +715,7 @@ async function addPhpVersion(rootDir, input) {
   }
   config.php.versions.push(version);
   configStore.writeConfig(rootDir, config);
+  ensureVcRuntime(rootDir, version.phpPath);
   if (!config.php.activeVersionId) {
     await setPhpVersion(rootDir, version.id);
   }
@@ -806,7 +835,10 @@ async function importPhpArchive(rootDir, archivePath, installRoot, onProgress) {
     if (!phpDir) {
       throw new Error('压缩包中未找到 php.exe 与 php-cgi.exe，请确认下载的是 PHP Windows 官方 Zip 包');
     }
-    const { banner, version } = await detectPhpBanner(path.join(phpDir, process.platform === 'win32' ? 'php.exe' : 'php'));
+    // 官方 PHP Zip 包不含 VC++ 运行库，识别版本前先补齐，否则干净系统上 php.exe 直接退出。
+    const detectExe = path.join(phpDir, process.platform === 'win32' ? 'php.exe' : 'php');
+    ensureVcRuntime(rootDir, detectExe);
+    const { banner, version } = await detectPhpBanner(detectExe);
 
     const config = configStore.readConfig(rootDir);
     const alreadyImported = config.php.versions.find((item) =>
@@ -1201,6 +1233,7 @@ async function startService(rootDir, name) {
     const version = config.php.versions.find((item) => item.id === config.php.activeVersionId) ||
       config.php.versions[0];
     const executable = requireBundled(phpCgiExecutable(version), 'php-cgi');
+    ensureVcRuntime(rootDir, executable);
     const args = ['-b', '127.0.0.1:9000'];
     if (version?.iniPath && fs.existsSync(version.iniPath)) args.push('-c', version.iniPath);
     const pid = startDetached(executable, args, { cwd: rootDir });
@@ -1220,8 +1253,10 @@ async function startService(rootDir, name) {
   }
 
   if (name === 'mysql') {
-    await ensureMysqlInitialized(rootDir, runtime);
+    // 旧版工作目录 runtime 副本可能缺 VC++ 运行库，初始化与启动前都要补齐。
     const executable = requireBundled(runtime.mysql.serverExecutable, 'mysqld');
+    ensureVcRuntime(rootDir, executable);
+    await ensureMysqlInitialized(rootDir, runtime);
     const dataDir = path.join(rootDir, 'mysql', 'data');
     const pid = startDetached(executable, [
       `--basedir=${runtime.mysql.root}`,
