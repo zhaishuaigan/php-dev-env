@@ -142,6 +142,56 @@ function renderShutdownList(serviceState) {
   }).join('');
 }
 
+/* ------------------------------ 启动中遮罩 ------------------------------ */
+
+const STARTUP_SERVICE_ORDER = [
+  ['php', 'PHP-CGI'],
+  ['nginx', 'Nginx'],
+  ['mysql', 'MySQL'],
+  ['redis', 'Redis']
+];
+
+// 自动拉起服务期间显示全屏遮罩，覆盖整个界面禁止操作；全部就绪后隐藏。
+function showStartupOverlay() {
+  let overlay = $('#startup-overlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'startup-overlay';
+    overlay.className = 'startup-overlay';
+    overlay.innerHTML = `
+      <div class="startup-card">
+        <div class="startup-spinner"></div>
+        <h2>正在启动服务</h2>
+        <p class="muted">正在依次拉起内置服务，全部就绪后即可使用，请稍候。首次启动 MySQL 可能需要几十秒。</p>
+        <div id="startup-list" class="startup-list"></div>
+      </div>`;
+    document.body.appendChild(overlay);
+  }
+  overlay.classList.remove('hidden');
+  renderStartupList({});
+}
+
+function hideStartupOverlay() {
+  const overlay = $('#startup-overlay');
+  if (overlay) overlay.classList.add('hidden');
+}
+
+function renderStartupList(services) {
+  const list = $('#startup-list');
+  if (!list) return;
+  const labels = {
+    pending: '等待中…',
+    starting: '启动中…',
+    already: '已在运行',
+    started: '已启动',
+    failed: '启动失败'
+  };
+  list.innerHTML = STARTUP_SERVICE_ORDER.map(([name, label]) => {
+    const status = services[name] || 'pending';
+    return `<div class="startup-item ${esc(status)}"><span class="startup-name">${esc(label)}</span><span class="startup-status">${labels[status] || '处理中…'}</span></div>`;
+  }).join('');
+}
+
 // 站点变更后，根据 Nginx 自动重载结果给出提示；Nginx 未运行（跳过）时保持安静。
 function notifyNginxReload(reload) {
   if (!reload || reload.skipped) return;
@@ -356,11 +406,13 @@ function openSwitchRootModal() {
 }
 
 async function autoStartServices() {
-  toast('正在自动启动服务，首次初始化 MySQL 可能需要几十秒…');
-  // 后台主进程可能在界面加载前就已开始启动，这里轮询进度以实时显示"启动中"。
+  // 显示全屏遮罩，启动期间禁止用户操作软件；服务全部就绪后隐藏。
+  showStartupOverlay();
+  // 后台主进程可能在界面加载前就已开始启动，这里轮询进度以实时更新遮罩与"启动中"卡片状态。
   const poll = setInterval(async () => {
     try {
       const progress = await call('service:autoStartStatus');
+      renderStartupList(progress.services || {});
       let changed = false;
       Object.entries(progress.services || {}).forEach(([name, status]) => {
         const next = status === 'starting' ? 'starting' : undefined;
@@ -382,11 +434,18 @@ async function autoStartServices() {
   try {
     const result = await call('service:autoStart');
     clearInterval(poll);
-    // 自动启动完成后清除临时状态，交给真实探测结果。
+    // 用最终结果渲染一次遮罩列表，避免停留在"启动中…"的中间态。
+    const finalServices = {};
+    (result.results || []).forEach((item) => {
+      finalServices[item.name] = item.status;
+    });
+    renderStartupList(finalServices);
+    // 自动启动完成后清除临时状态，交给真实探测结果，并隐藏遮罩。
     Object.keys(state.servicePending).forEach((name) => {
       if (state.servicePending[name] === 'starting') delete state.servicePending[name];
     });
     if (result.skipped) {
+      hideStartupOverlay();
       renderServiceToggles();
       return;
     }
@@ -405,12 +464,15 @@ async function autoStartServices() {
     if (started.length || failed.length) {
       await Promise.allSettled([loadServices(), loadStats()]);
     }
+    // 所有服务处理完毕、状态刷新后再放开界面。
+    hideStartupOverlay();
   } catch (error) {
     clearInterval(poll);
     Object.keys(state.servicePending).forEach((name) => {
       if (state.servicePending[name] === 'starting') delete state.servicePending[name];
     });
     renderServiceToggles();
+    hideStartupOverlay();
     toast(`服务自动启动失败：${error.message}`, 'error');
   }
 }

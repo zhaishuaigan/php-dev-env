@@ -1386,6 +1386,94 @@ tbody tr:hover {
   font-size: 13px;
 }
 
+/* 自动启动服务时的全屏遮罩：覆盖界面禁止操作，全部服务就绪后隐藏。 */
+.startup-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(0, 0, 0, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  cursor: wait;
+}
+
+.startup-overlay.hidden {
+  display: none;
+}
+
+.startup-card {
+  width: min(460px, 100%);
+  padding: 30px 32px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: 0 24px 70px var(--shadow);
+  text-align: center;
+  cursor: default;
+}
+
+.startup-card h2 {
+  margin: 16px 0 8px;
+  font-size: 20px;
+}
+
+.startup-card .muted {
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.startup-spinner {
+  width: 42px;
+  height: 42px;
+  margin: 0 auto;
+  border: 3px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: shutdown-spin 0.9s linear infinite;
+}
+
+.startup-list {
+  margin-top: 22px;
+  text-align: left;
+  border-top: 1px solid var(--line);
+}
+
+.startup-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 2px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.startup-name {
+  color: var(--text-soft);
+}
+
+.startup-status {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.startup-item.starting .startup-status,
+.startup-item.pending .startup-status {
+  color: var(--text);
+  animation: service-pending 1.2s ease-in-out infinite;
+}
+
+.startup-item.started .startup-status,
+.startup-item.already .startup-status {
+  color: #46c07a;
+}
+
+.startup-item.failed .startup-status {
+  color: #e5484d;
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
