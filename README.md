@@ -182,9 +182,11 @@ npm run build:win
 
 ### 默认探针站点
 
-`main/services.js` 的 `ensureDefaultSite(rootDir)` 在数据目录初始化完成后调用，也会在已有配置启动时补做一次（幂等）：
+**探针页面模板**：`main/templates/php-probe.php`（独立的 PHP 文件，可直接用编辑器修改样式、信息项、扩展列表、`?info=1` 的 phpinfo 区块等）。`main/services.js` 的 `phpProbePage()` 只负责读取该文件，打包时随 asar 一起分发。改完模板后需要重新构建 EXE；对**已初始化**的工作目录不会自动覆盖现有 `index.php`（幂等保护），想让改动生效可直接改 `<数据目录>/www/localhost/index.php`，或删除 `<数据目录>/config/default-site.json` 后重启程序重新生成（会重建默认站点）。
 
-- 首次创建 `<数据目录>/www/localhost/index.php`，并注册 `localhost:80` 的 PHP 通用站点，vhost 走 `127.0.0.1:9000`。
+`ensureDefaultSite(rootDir)` 在数据目录初始化完成后调用，也会在已有配置启动时补做一次（幂等）：
+
+- 首次创建 `<数据目录>/www/localhost/index.php`（内容即上述模板），并注册 `localhost:80` 的 PHP 通用站点，vhost 走 `127.0.0.1:9000`。
 - 标记文件 `<数据目录>/config/default-site.json` 记录已初始化；用户后续删除站点不会在下次启动又自动重建。
 - 若数据目录里已有 `localhost:80` 站点，则不覆盖用户配置，只写入标记文件。
 
