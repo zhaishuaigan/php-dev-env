@@ -72,6 +72,25 @@ function setStatus(selector, text, isError = false) {
   element.classList.toggle('error-text', isError);
 }
 
+// 首启 / 切换目录时展示内置环境的解压进度（挂在 body 下，避免弹窗重建时被覆盖）。
+function bindRuntimeProgress() {
+  window.stackdesk.onRuntimeProgress((progress) => {
+    let hint = $('#runtime-progress');
+    if (!hint) {
+      hint = document.createElement('div');
+      hint.id = 'runtime-progress';
+      hint.className = 'runtime-progress hidden';
+      document.body.appendChild(hint);
+    }
+    if (!progress || progress.phase === 'done') {
+      hint.classList.add('hidden');
+      return;
+    }
+    hint.classList.remove('hidden');
+    hint.textContent = progress.message || `正在解压内置环境 ${progress.percent || 0}%`;
+  });
+}
+
 // 站点变更后，根据 Nginx 自动重载结果给出提示；Nginx 未运行（跳过）时保持安静。
 function notifyNginxReload(reload) {
   if (!reload || reload.skipped) return;
@@ -208,6 +227,7 @@ async function init() {
     updateSetupPreview();
     bindGlobalEvents();
     bindWindowEvents();
+    bindRuntimeProgress();
     if (state.bootstrap.initialized) {
       await enterApp();
     } else {
@@ -222,8 +242,8 @@ async function init() {
 function updateSetupPreview() {
   const dir = $('#setup-dir').value.trim();
   $('#setup-preview').textContent = dir
-    ? `将创建 config / sites / www / nginx/vhost / mysql / php / redis 子目录：${dir}`
-    : '目录结构将在确认后自动创建';
+    ? `将创建配置目录并把内置环境（约 500 MB）解压到 ${dir.replace(/[\\/]+$/, '')}\\runtime`
+    : '目录结构与内置环境将在确认后自动创建';
 }
 
 async function enterApp() {
@@ -255,7 +275,7 @@ function openSwitchRootModal() {
     body: `
       <p class="muted" style="line-height:1.8;margin:0 0 14px">
         当前工作目录：<code>${esc(state.bootstrap.rootDir)}</code><br />
-        切换后会先停止当前所有服务，再在新目录中初始化站点、数据库与配置。旧目录的数据不会被删除。
+        切换后会先停止当前所有服务，再把内置环境（约 500 MB）解压到新目录并初始化站点、数据库与配置。旧目录的数据不会被删除。
       </p>
       <div class="field-with-button">
         <input name="rootDir" type="text" value="${esc(state.bootstrap.rootDir)}" placeholder="选择新的工作目录" autocomplete="off" />

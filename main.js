@@ -36,6 +36,23 @@ function requireRoot() {
   return setup.rootDir;
 }
 
+// 首次使用某个工作目录时，把随 exe 分发的内置环境解压到该目录；
+// 进度事件发给渲染进程（启动阶段可能没有监听者，忽略即可）。
+async function prepareRuntime(rootDir, event) {
+  return configStore.ensureLocalRuntime(rootDir, (progress) => {
+    if (event && !event.sender.isDestroyed()) {
+      event.sender.send('app:runtimeProgress', progress);
+    }
+  });
+}
+
+// runtime 目录变化后重写由程序生成、含 runtime 绝对路径的文件。
+function refreshGeneratedFiles(rootDir) {
+  configStore.writeNginxConf(rootDir);
+  configStore.refreshPhpIniPaths(rootDir);
+  services.regenerateVhosts(rootDir);
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1240,
@@ -69,15 +86,17 @@ function createWindow() {
   });
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   createWindow();
-  // 已有配置时补齐默认探针站点（幂等），并立即拉起服务，不必等渲染进程完成首屏渲染。
+  // 已有配置时补齐内置环境与默认探针站点，再拉起服务；runtime 首次安装可能较慢，避免服务指向旧路径。
   const setup = readSetup();
   if (setup) {
     try {
+      const result = await prepareRuntime(setup.rootDir);
+      if (result.copied) refreshGeneratedFiles(setup.rootDir);
       services.ensureDefaultSite(setup.rootDir);
     } catch (error) {
-      console.warn('[default-site]', error.message);
+      console.warn('[runtime]', error.message);
     }
     services.autoStartAll(setup.rootDir).catch(() => {});
   }
@@ -166,8 +185,11 @@ ipcMain.handle('app:saveFile', async (event, payload = {}) => {
 ipcMain.handle('app:setup', async (event, payload = {}) => {
   const rootDir = path.resolve(payload.rootDir || '');
   if (!rootDir || rootDir === path.parse(rootDir).root) throw new Error('请选择有效的目录');
+  const runtime = await prepareRuntime(rootDir, event);
+  // 必须先建好目录结构（nginx/ 等），refreshGeneratedFiles 才有写入目标。
   configStore.ensureStructure(rootDir);
   configStore.readConfig(rootDir);
+  if (runtime.copied) refreshGeneratedFiles(rootDir);
   const defaultSite = services.ensureDefaultSite(rootDir);
   writeSetup(rootDir);
   return { rootDir, config: configStore.readConfig(rootDir), defaultSite: defaultSite.site };
@@ -184,8 +206,10 @@ ipcMain.handle('app:switchRootDir', async (event, payload = {}) => {
   await services.stopAllServices(oldRoot);
   services.resetAutoStart();
 
+  const runtime = await prepareRuntime(rootDir, event);
   configStore.ensureStructure(rootDir);
   configStore.readConfig(rootDir);
+  if (runtime.copied) refreshGeneratedFiles(rootDir);
   const defaultSite = services.ensureDefaultSite(rootDir);
   writeSetup(rootDir);
   return { rootDir, config: configStore.readConfig(rootDir), defaultSite: defaultSite.site };
@@ -234,7 +258,7 @@ ipcMain.handle('app:getStats', async () => services.getStats(requireRoot()));
 
 ipcMain.handle('app:getRootDir', async () => requireRoot());
 
-ipcMain.handle('app:getRuntimeInfo', async () => configStore.runtimeInfo());
+ipcMain.handle('app:getRuntimeInfo', async () => configStore.runtimeInfo(requireRoot()));
 
 ipcMain.handle('service:list', async () => services.serviceStatuses(requireRoot()));
 
@@ -282,7 +306,7 @@ ipcMain.handle('site:vhost', async (event, payload) => {
   const vhostDir = config.nginx.vhostDir || path.join(requireRoot(), 'nginx', 'vhost');
   const file = path.join(vhostDir, site.vhostFile || `${site.name}.conf`);
   const target = site.enabled === false ? `${file}.disabled` : file;
-  return fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : services.generateVhost(site);
+  return fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : services.generateVhost(site, requireRoot());
 });
 ipcMain.handle('nginx:action', async (event, payload) => services.nginxAction(requireRoot(), payload.action));
 

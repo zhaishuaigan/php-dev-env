@@ -16,5 +16,8 @@ contextBridge.exposeInMainWorld('stackdesk', {
   },
   onPhpImportProgress: (callback) => {
     ipcRenderer.on('php:importProgress', (event, payload) => callback(payload));
+  },
+  onRuntimeProgress: (callback) => {
+    ipcRenderer.on('app:runtimeProgress', (event, payload) => callback(payload));
   }
 });

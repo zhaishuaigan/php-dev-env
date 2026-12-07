@@ -1,7 +1,17 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const CONFIG_VERSION = 2;
+const RUNTIME_DIR = 'runtime';
+const RUNTIME_MANIFEST = '.runtime-manifest.json';
+const RUNTIME_CHECKS = [
+  ['nginx', 'nginx.exe'],
+  ['php', '8.4', 'php.exe'],
+  ['php', '8.4', 'php-cgi.exe'],
+  ['mysql', 'bin', 'mysqld.exe'],
+  ['redis', 'redis-server.exe']
+];
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
@@ -11,73 +21,266 @@ function toUnixPath(value) {
   return String(value || '').replace(/\\/g, '/').replace(/\/$/, '');
 }
 
-function runtimeRoot() {
+function isInside(parent, child) {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+// 随 exe 一起分发的内置环境：便携版缓存目录或开发模式下的项目 runtime。
+function bundledRuntimeRoot() {
   const packaged = process.resourcesPath ? path.join(process.resourcesPath, 'runtime') : '';
   if (packaged && fs.existsSync(packaged)) return packaged;
   return path.join(__dirname, '..', 'runtime');
 }
 
-function bundled(...segments) {
-  const target = path.join(runtimeRoot(), ...segments);
+function isRuntimeComplete(dir) {
+  return RUNTIME_CHECKS.every((segments) => fs.existsSync(path.join(dir, ...segments)));
+}
+
+// 优先使用已安装到工作目录的副本；未安装或不完整时回退到内置环境。
+function runtimeRoot(rootDir) {
+  if (rootDir) {
+    const local = path.join(rootDir, RUNTIME_DIR);
+    if (fs.existsSync(path.join(local, RUNTIME_MANIFEST)) && isRuntimeComplete(local)) return local;
+  }
+  return bundledRuntimeRoot();
+}
+
+function bundled(rootDir, ...segments) {
+  const target = path.join(runtimeRoot(rootDir), ...segments);
   return fs.existsSync(target) ? target : '';
 }
 
-function bundledExecutable(fallback, ...candidates) {
+function bundledExecutable(rootDir, fallback, ...candidates) {
   for (const segments of candidates) {
     const parts = Array.isArray(segments) ? segments : [segments];
-    const target = path.join(runtimeRoot(), ...parts);
+    const target = path.join(runtimeRoot(rootDir), ...parts);
     if (fs.existsSync(target)) return target;
   }
   return fallback;
 }
 
-function runtimeInfo() {
-  const root = runtimeRoot();
+function runtimeInfo(rootDir) {
+  const root = runtimeRoot(rootDir);
   return {
     root,
     available: fs.existsSync(root),
     nginx: {
-      root: bundled('nginx') || path.join(root, 'nginx'),
-      executable: bundledExecutable('nginx', ['nginx', 'nginx.exe']),
+      root: bundled(rootDir, 'nginx') || path.join(root, 'nginx'),
+      executable: bundledExecutable(rootDir, 'nginx', ['nginx', 'nginx.exe']),
       version: '1.30.8'
     },
     mysql: {
-      root: bundled('mysql') || path.join(root, 'mysql'),
-      executable: bundledExecutable('mysql', ['mysql', 'bin', 'mysql.exe']),
-      dumpExecutable: bundledExecutable('mysqldump', ['mysql', 'bin', 'mysqldump.exe']),
-      serverExecutable: bundledExecutable('mysqld', ['mysql', 'bin', 'mysqld.exe']),
-      adminExecutable: bundledExecutable('mysqladmin', ['mysql', 'bin', 'mysqladmin.exe']),
+      root: bundled(rootDir, 'mysql') || path.join(root, 'mysql'),
+      executable: bundledExecutable(rootDir, 'mysql', ['mysql', 'bin', 'mysql.exe']),
+      dumpExecutable: bundledExecutable(rootDir, 'mysqldump', ['mysql', 'bin', 'mysqldump.exe']),
+      serverExecutable: bundledExecutable(rootDir, 'mysqld', ['mysql', 'bin', 'mysqld.exe']),
+      adminExecutable: bundledExecutable(rootDir, 'mysqladmin', ['mysql', 'bin', 'mysqladmin.exe']),
       version: '8.4.13'
     },
     php: [
       {
         id: 'php-8.3',
         name: 'PHP 8.3.37（内置）',
-        phpPath: bundledExecutable('php', ['php', '8.3', 'php.exe']),
-        phpCgiPath: bundledExecutable('php-cgi', ['php', '8.3', 'php-cgi.exe']),
+        phpPath: bundledExecutable(rootDir, 'php', ['php', '8.3', 'php.exe']),
+        phpCgiPath: bundledExecutable(rootDir, 'php-cgi', ['php', '8.3', 'php-cgi.exe']),
         iniPathTemplate: 'php-8.3.ini',
         version: '8.3.37'
       },
       {
         id: 'php-8.4',
         name: 'PHP 8.4.28（内置）',
-        phpPath: bundledExecutable('php', ['php', '8.4', 'php.exe']),
-        phpCgiPath: bundledExecutable('php-cgi', ['php', '8.4', 'php-cgi.exe']),
+        phpPath: bundledExecutable(rootDir, 'php', ['php', '8.4', 'php.exe']),
+        phpCgiPath: bundledExecutable(rootDir, 'php-cgi', ['php', '8.4', 'php-cgi.exe']),
         iniPathTemplate: 'php-8.4.ini',
         version: '8.4.28'
       }
     ],
     redis: {
-      root: bundled('redis') || path.join(root, 'redis'),
-      executable: bundledExecutable('redis-cli', ['redis', 'redis-cli.exe']),
-      serverExecutable: bundledExecutable('redis-server', ['redis', 'redis-server.exe']),
+      root: bundled(rootDir, 'redis') || path.join(root, 'redis'),
+      executable: bundledExecutable(rootDir, 'redis-cli', ['redis', 'redis-cli.exe']),
+      serverExecutable: bundledExecutable(rootDir, 'redis-server', ['redis', 'redis-server.exe']),
       version: '8.12.1'
     }
   };
 }
 
+function runtimeSignature(root) {
+  const hash = crypto.createHash('sha256');
+  const walk = (dir, base) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      const rel = path.join(base, entry.name);
+      if (entry.isDirectory()) walk(full, rel);
+      else if (entry.isFile()) {
+        hash.update(rel.replace(/\\/g, '/'));
+        hash.update(String(fs.statSync(full).size));
+      }
+    }
+  };
+  walk(root, '');
+  return hash.digest('hex');
+}
+
+function listRuntimeFiles(root) {
+  const files = [];
+  let totalBytes = 0;
+  const walk = (dir, base) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const rel = path.join(base, entry.name);
+      if (entry.isDirectory()) walk(full, rel);
+      else if (entry.isFile()) {
+        const size = fs.statSync(full).size;
+        files.push({ src: full, rel, size });
+        totalBytes += size;
+      }
+    }
+  };
+  walk(root, '');
+  return { files, totalBytes };
+}
+
+// 把内置环境复制到工作目录，使工作目录成为完整可迁移的开发环境。
+// 清单签名一致时直接复用；复制先写暂存目录，成功后原子替换，失败可回滚。
+async function ensureLocalRuntime(rootDir, onProgress = () => {}) {
+  const source = bundledRuntimeRoot();
+  const target = path.join(rootDir, RUNTIME_DIR);
+  if (!isRuntimeComplete(source)) throw new Error('内置环境不完整，无法复制到工作目录');
+  if (path.resolve(source) === path.resolve(target)) {
+    onProgress({ phase: 'done', percent: 100, message: '内置环境已位于工作目录' });
+    return { root: target, copied: false };
+  }
+  if (isInside(source, target) || isInside(target, source)) {
+    throw new Error('工作目录不能与内置环境目录相互包含');
+  }
+
+  const manifestPath = path.join(target, RUNTIME_MANIFEST);
+  const signature = runtimeSignature(source);
+  if (isRuntimeComplete(target)) {
+    try {
+      const cached = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (cached.signature === signature) {
+        onProgress({ phase: 'done', percent: 100, message: '内置环境已是最新版本' });
+        return { root: target, copied: false, signature };
+      }
+    } catch {
+      // 清单损坏时按更新处理。
+    }
+  }
+
+  const { files, totalBytes } = listRuntimeFiles(source);
+  // 首启向导选的目录此时可能尚未创建，先建好再检查磁盘空间。
+  ensureDir(rootDir);
+  if (typeof fs.statfsSync === 'function') {
+    const stats = fs.statfsSync(rootDir);
+    if (stats.bavail * stats.bsize < Math.ceil(totalBytes * 1.05)) {
+      throw new Error(`磁盘可用空间不足，需要约 ${Math.ceil(totalBytes / 1024 / 1024)} MB`);
+    }
+  }
+
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const staging = path.join(rootDir, `.runtime-installing-${stamp}`);
+  const backup = path.join(rootDir, `.runtime-backup-${stamp}`);
+  ensureDir(staging);
+
+  let copiedBytes = 0;
+  let lastReport = 0;
+  try {
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      const destination = path.join(staging, file.rel);
+      ensureDir(path.dirname(destination));
+      await fs.promises.copyFile(file.src, destination);
+      copiedBytes += file.size;
+      const now = Date.now();
+      if (now - lastReport >= 120 || index === files.length - 1) {
+        lastReport = now;
+        const percent = Math.round((copiedBytes / totalBytes) * 100);
+        onProgress({
+          phase: 'copy',
+          percent,
+          copiedBytes,
+          totalBytes,
+          copiedFiles: index + 1,
+          totalFiles: files.length,
+          message: `正在解压内置环境 ${percent}%`
+        });
+      }
+    }
+    fs.writeFileSync(path.join(staging, RUNTIME_MANIFEST), JSON.stringify({
+      signature,
+      source,
+      files: files.length,
+      bytes: totalBytes,
+      installedAt: new Date().toISOString()
+    }, null, 2), 'utf8');
+
+    onProgress({ phase: 'replace', percent: 99, message: '正在切换内置环境目录' });
+    let movedOld = false;
+    if (fs.existsSync(target)) {
+      fs.renameSync(target, backup);
+      movedOld = true;
+    }
+    try {
+      fs.renameSync(staging, target);
+    } catch (error) {
+      if (movedOld && fs.existsSync(backup)) fs.renameSync(backup, target);
+      throw error;
+    }
+    if (movedOld) {
+      fs.promises.rm(backup, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+    }
+  } catch (error) {
+    fs.promises.rm(staging, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+    throw error;
+  }
+
+  onProgress({ phase: 'done', percent: 100, message: '内置环境已就绪' });
+  return { root: target, copied: true, signature, totalBytes };
+}
+
+function remapRuntimePath(value, sourceRoot, targetRoot) {
+  if (typeof value !== 'string' || !value) return value;
+  const normalized = value.replace(/\\/g, '/');
+  const source = sourceRoot.replace(/\\/g, '/');
+  const target = targetRoot.replace(/\\/g, '/');
+  if (normalized.toLowerCase().startsWith(`${source.toLowerCase()}/`)) {
+    return path.join(targetRoot, ...normalized.slice(source.length + 1).split('/'));
+  }
+  return value;
+}
+
+// 老配置里记录的是 exe 缓存中的内置路径，迁移后改为指向工作目录副本。
+function remapConfigRuntimePaths(config, rootDir) {
+  const sourceRoot = bundledRuntimeRoot();
+  const targetRoot = runtimeRoot(rootDir);
+  if (path.resolve(sourceRoot) === path.resolve(targetRoot)) return false;
+  let changed = false;
+  const apply = (object, key) => {
+    if (!object || !(key in object)) return;
+    const next = remapRuntimePath(object[key], sourceRoot, targetRoot);
+    if (next !== object[key]) {
+      object[key] = next;
+      changed = true;
+    }
+  };
+  apply(config.nginx, 'executable');
+  apply(config.mysql, 'executable');
+  apply(config.mysql, 'dumpExecutable');
+  apply(config.redis, 'executable');
+  for (const version of config.php.versions || []) {
+    if (version.phpDir) continue; // 用户导入的版本不跟随内置 runtime。
+    apply(version, 'phpPath');
+    apply(version, 'phpCgiPath');
+  }
+  return changed;
+}
+
 function defaultConfig(rootDir) {
-  const runtime = runtimeInfo();
+  const runtime = runtimeInfo(rootDir);
   return {
     version: CONFIG_VERSION,
     rootDir,
@@ -122,7 +325,7 @@ function mergeDefaults(config, rootDir) {
     !Array.isArray(config.php?.versions) ||
     config.php.versions.length === 0;
 
-  return {
+  const merged = {
     ...base,
     ...config,
     version: CONFIG_VERSION,
@@ -152,6 +355,8 @@ function mergeDefaults(config, rootDir) {
       ...(seedBuiltin ? { executable: base.redis.executable } : {})
     }
   };
+  remapConfigRuntimePaths(merged, rootDir);
+  return merged;
 }
 
 function configPath(rootDir) {
@@ -159,7 +364,7 @@ function configPath(rootDir) {
 }
 
 function writeNginxConf(rootDir) {
-  const runtime = runtimeInfo();
+  const runtime = runtimeInfo(rootDir);
   const mimeTypes = path.join(runtime.nginx.root, 'conf', 'mime.types');
   const content = `worker_processes 1;
 error_log "${toUnixPath(path.join(rootDir, 'logs', 'nginx-error.log'))}";
@@ -236,7 +441,7 @@ function ensureRedisExtensionLine(content) {
 }
 
 function preparePhpIni(version, rootDir) {
-  const runtime = runtimeInfo();
+  const runtime = runtimeInfo(rootDir);
   // 内置版本靠 id 推导目录；导入版本直接携带 phpDir / iniPath，避免依赖 runtime 布局。
   const phpDir = version.phpDir || path.join(runtime.root, 'php', version.id.replace('php-', ''));
   const target = version.iniPath || path.join(rootDir, 'php', version.iniPathTemplate || `${version.id}.ini`);
@@ -267,6 +472,27 @@ function preparePhpIni(version, rootDir) {
   fs.writeFileSync(target, content.replace(/\n/g, newline), 'utf8');
 }
 
+// runtime 目录整体搬迁后，刷新已有 php.ini 中指向旧位置的路径。
+function refreshPhpIniPaths(rootDir) {
+  const runtime = runtimeInfo(rootDir);
+  runtime.php.forEach((version) => {
+    const iniPath = path.join(rootDir, 'php', version.iniPathTemplate);
+    if (!fs.existsSync(iniPath)) return;
+    const phpDir = path.join(runtime.root, 'php', version.id.replace('php-', ''));
+    const raw = fs.readFileSync(iniPath, 'utf8');
+    const newline = raw.includes('\r\n') ? '\r\n' : '\n';
+    let content = raw.replace(/\r\n/g, '\n');
+    content = content.replace(/^[ \t]*;?[ \t]*extension_dir[ \t]*=.*$/m,
+      `extension_dir = "${toUnixPath(path.join(phpDir, 'ext'))}"`);
+    content = content.replace(/^[ \t]*;?[ \t]*session\.save_path[ \t]*=.*$/m,
+      `session.save_path = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);
+    content = content.replace(/^[ \t]*;?[ \t]*upload_tmp_dir[ \t]*=.*$/m,
+      `upload_tmp_dir = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);
+    const output = content.replace(/\n/g, newline);
+    if (output !== raw) fs.writeFileSync(iniPath, output, 'utf8');
+  });
+}
+
 function ensureStructure(rootDir) {
   const dirs = [
     rootDir,
@@ -290,7 +516,7 @@ function ensureStructure(rootDir) {
   ];
   dirs.forEach(ensureDir);
 
-  const runtime = runtimeInfo();
+  const runtime = runtimeInfo(rootDir);
   runtime.php.forEach((version) => preparePhpIni(version, rootDir));
   if (!fs.existsSync(path.join(rootDir, 'nginx', 'nginx.conf'))) writeNginxConf(rootDir);
   if (!fs.existsSync(path.join(rootDir, 'redis', 'redis.conf'))) writeRedisConf(rootDir);
@@ -366,11 +592,16 @@ module.exports = {
   writeConfig,
   updateConfig,
   preparePhpIni,
+  refreshPhpIniPaths,
+  writeNginxConf,
   writeRedisConf,
   readSites,
   writeSites,
   runtimeRoot,
+  bundledRuntimeRoot,
   runtimeInfo,
+  ensureLocalRuntime,
+  remapConfigRuntimePaths,
   bundled,
   bundledExecutable
 };

@@ -1271,6 +1271,34 @@ tbody tr:hover {
   to { opacity: 1; transform: translateY(0); }
 }
 
+.runtime-progress {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  z-index: 1100;
+  padding: 11px 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 12px 35px var(--shadow);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.runtime-progress::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: service-pending 1.2s ease-in-out infinite;
+  vertical-align: middle;
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;

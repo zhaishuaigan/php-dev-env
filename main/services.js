@@ -230,10 +230,10 @@ async function pickRedisPort(config) {
 
 // 用户若在设置里留空保存，config.redis.executable 会变成裸命令 "redis-cli"，
 // 而系统 PATH 里通常没有它。此时回落到内置 redis-cli 的绝对路径。
-function redisCliExecutable(config) {
+function redisCliExecutable(config, rootDir) {
   const configured = String(config.executable || '').trim();
   if (configured && configured !== 'redis-cli') return configured;
-  const runtime = configStore.runtimeInfo();
+  const runtime = configStore.runtimeInfo(rootDir);
   return runtime.redis.executable || 'redis-cli';
 }
 
@@ -255,7 +255,7 @@ async function redisCommand(rootDir, commandArgs, patch, timeout = 30000) {
   const config = patch
     ? configStore.updateConfig(rootDir, { redis: patch }).redis
     : configStore.readConfig(rootDir).redis;
-  const { stdout } = await runText(redisCliExecutable(config), redisArgs(config, commandArgs), {
+  const { stdout } = await runText(redisCliExecutable(config, rootDir), redisArgs(config, commandArgs), {
     env: redisEnv(config),
     timeout,
     cwd: rootDir
@@ -373,8 +373,8 @@ function toUnixPath(value) {
   return String(value || '').replace(/\\/g, '/').replace(/\/$/, '');
 }
 
-function phpLocation() {
-  const fastcgiParams = path.join(configStore.runtimeInfo().nginx.root, 'conf', 'fastcgi_params');
+function phpLocation(rootDir) {
+  const fastcgiParams = path.join(configStore.runtimeInfo(rootDir).nginx.root, 'conf', 'fastcgi_params');
   return `
     location ~ \\.php$ {
         fastcgi_pass 127.0.0.1:9000;
@@ -384,20 +384,20 @@ function phpLocation() {
     }`;
 }
 
-function generateVhost(site) {
+function generateVhost(site, rootDir) {
   const root = toUnixPath(site.root);
   const domain = site.domain || 'localhost';
   const port = site.port || 80;
   let body = '';
 
   if (site.framework === 'php') {
-    body = `    location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }${phpLocation()}`;
+    body = `    location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }${phpLocation(rootDir)}`;
   } else if (site.framework === 'spa') {
     body = `    location / {\n        try_files $uri $uri/ /index.html;\n    }`;
   } else if (site.framework === 'laravel' || site.framework === 'thinkphp') {
-    body = `    location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }${phpLocation()}`;
+    body = `    location / {\n        try_files $uri $uri/ /index.php?$query_string;\n    }${phpLocation(rootDir)}`;
   } else if (site.framework === 'wordpress') {
-    body = `    location / {\n        try_files $uri $uri/ /index.php?$args;\n    }${phpLocation()}`;
+    body = `    location / {\n        try_files $uri $uri/ /index.php?$args;\n    }${phpLocation(rootDir)}`;
   } else if (site.framework === 'proxy') {
     body = `    location / {\n        proxy_pass ${site.proxyTarget || 'http://127.0.0.1:3000'};\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n    }`;
   } else {
@@ -432,9 +432,20 @@ function writeSiteVhost(rootDir, config, site) {
   [enabledPath, disabledPath].forEach((file) => {
     if (fs.existsSync(file)) fs.unlinkSync(file);
   });
-  const content = site.customConfig && site.customConfig.trim() ? site.customConfig : generateVhost(site);
+  const content = site.customConfig && site.customConfig.trim() ? site.customConfig : generateVhost(site, rootDir);
   fs.writeFileSync(site.enabled === false ? disabledPath : enabledPath, content, 'utf8');
   return { fileName, enabled: site.enabled !== false };
+}
+
+// runtime 搬迁后，重新生成由程序管理的 vhost（保留用户自定义配置）。
+function regenerateVhosts(rootDir) {
+  const config = configStore.readConfig(rootDir);
+  const sites = configStore.readSites(rootDir);
+  sites.forEach((site) => {
+    if (site.customConfig && site.customConfig.trim()) return;
+    writeSiteVhost(rootDir, config, site);
+  });
+  return sites.length;
 }
 
 function removeSiteVhost(rootDir, config, site) {
@@ -1249,7 +1260,7 @@ async function ensureMysqlInitialized(rootDir, runtime) {
 
 async function startService(rootDir, name) {
   const config = configStore.readConfig(rootDir);
-  const runtime = configStore.runtimeInfo();
+  const runtime = configStore.runtimeInfo(rootDir);
 
   if (name === 'php') {
     const version = config.php.versions.find((item) => item.id === config.php.activeVersionId) ||
@@ -1320,7 +1331,7 @@ async function startService(rootDir, name) {
 
 async function stopService(rootDir, name) {
   const config = configStore.readConfig(rootDir);
-  const runtime = configStore.runtimeInfo();
+  const runtime = configStore.runtimeInfo(rootDir);
 
   if (name === 'php') {
     const pid = readServicePid(rootDir, name);
@@ -1367,7 +1378,7 @@ async function stopService(rootDir, name) {
   }
 
   if (name === 'redis') {
-    const executable = redisCliExecutable(config.redis);
+    const executable = redisCliExecutable(config.redis, rootDir);
     try {
       await runText(executable, [
         '-h', String(config.redis.host || '127.0.0.1'),
@@ -1406,7 +1417,7 @@ async function probeService(rootDir, name) {
   }
 
   if (name === 'redis') {
-    const executable = redisCliExecutable(config.redis);
+    const executable = redisCliExecutable(config.redis, rootDir);
     try {
       const output = await runText(executable, [
         '-h', String(config.redis.host || '127.0.0.1'),
@@ -1423,7 +1434,7 @@ async function probeService(rootDir, name) {
 }
 
 async function serviceStatuses(rootDir) {
-  const runtime = configStore.runtimeInfo();
+  const runtime = configStore.runtimeInfo(rootDir);
   const config = configStore.readConfig(rootDir);
   const [nginx, mysql, php, redis] = await Promise.all([
     probeService(rootDir, 'nginx'),
@@ -1599,6 +1610,7 @@ module.exports = {
   updateSite,
   deleteSite,
   toggleSite,
+  regenerateVhosts,
   ensureDefaultSite,
   nginxAction,
   reloadNginxIfRunning,
