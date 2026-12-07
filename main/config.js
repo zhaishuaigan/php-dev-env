@@ -189,10 +189,10 @@ http {
   fs.writeFileSync(path.join(rootDir, 'nginx', 'nginx.conf'), content, 'utf8');
 }
 
-function writeRedisConf(rootDir) {
+function writeRedisConf(rootDir, port = 6379) {
   const content = `bind 127.0.0.1
 protected-mode yes
-port 6379
+port ${Number(port) || 6379}
 dir "${toUnixPath(path.join(rootDir, 'redis', 'data'))}"
 dbfilename dump.rdb
 appendonly yes
@@ -361,6 +361,7 @@ module.exports = {
   readConfig,
   writeConfig,
   updateConfig,
+  writeRedisConf,
   readSites,
   writeSites,
   runtimeRoot,

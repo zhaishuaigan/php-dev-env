@@ -325,6 +325,9 @@ async function autoStartServices() {
     if (started.length) parts.push(`已自动启动 ${started.map((item) => item.label).join('、')}`);
     if (already.length) parts.push(`${already.map((item) => item.label).join('、')} 已在运行`);
     if (parts.length) toast(parts.join('；'));
+    started.filter((item) => item.portChanged).forEach((item) =>
+      toast(`Redis 原端口 ${item.previousPort} 被占用或保留，已自动切换到 ${item.port}，连接配置已同步`, 'error')
+    );
     failed.forEach((item) => toast(`${item.label} 自动启动失败：${item.error}`, 'error'));
     renderServiceToggles();
     if (started.length || failed.length) {
@@ -397,6 +400,9 @@ function bindGlobalEvents() {
       const result = await call(`service:${action}`, { service });
       delete state.servicePending[service];
       toast(`${result.name || service} 已${action === 'start' ? '启动' : '停止'}`);
+      if (result.portChanged) {
+        toast(`Redis 原端口 ${result.previousPort} 不可用，已自动切换到 ${result.port}，连接配置已同步`, 'error');
+      }
       await Promise.all([loadServices(), loadStats()]);
     } catch (error) {
       delete state.servicePending[service];

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const net = require('net');
 const { spawn } = require('child_process');
 const configStore = require('./config');
 
@@ -199,6 +200,43 @@ async function exportSql(rootDir, outputPath, database, patch) {
 
 /* ------------------------------ Redis ------------------------------ */
 
+// 探测本机端口是否可绑定。Windows 的 Hyper-V/WSL2 会保留一段动态端口，
+// 落在保留段内的端口 bind 会报 EACCES（Permission denied），Redis 因此启动失败。
+function isPortBindable(port, host = '127.0.0.1') {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once('error', () => resolve(false));
+    server.once('listening', () => server.close(() => resolve(true)));
+    server.listen(Number(port), host);
+  });
+}
+
+// 为 Redis 挑选可用端口：优先用配置端口，被占用或被系统保留时依次尝试备用端口。
+// 返回 { port, changed }，changed 表示是否偏离了配置端口。
+async function pickRedisPort(config) {
+  const host = config.host || '127.0.0.1';
+  const preferred = Number(config.port) || 6379;
+  if (await isPortBindable(preferred, host)) return { port: preferred, changed: false };
+
+  // 备用端口：优先常见的 Redis 备用端口，再在常用高位段顺序探测。
+  const candidates = [16379, 6380, 6381, 7379, 10079];
+  for (let p = 20000; p <= 20100; p += 1) candidates.push(p);
+  for (const port of candidates) {
+    if (port === preferred) continue;
+    if (await isPortBindable(port, host)) return { port, changed: true };
+  }
+  throw new Error(`Redis 端口 ${preferred} 不可用，且找不到可用备用端口`);
+}
+
+// 用户若在设置里留空保存，config.redis.executable 会变成裸命令 "redis-cli"，
+// 而系统 PATH 里通常没有它。此时回落到内置 redis-cli 的绝对路径。
+function redisCliExecutable(config) {
+  const configured = String(config.executable || '').trim();
+  if (configured && configured !== 'redis-cli') return configured;
+  const runtime = configStore.runtimeInfo();
+  return runtime.redis.executable || 'redis-cli';
+}
+
 function redisEnv(config) {
   return config.password ? { REDISCLI_AUTH: String(config.password) } : {};
 }
@@ -217,7 +255,7 @@ async function redisCommand(rootDir, commandArgs, patch, timeout = 30000) {
   const config = patch
     ? configStore.updateConfig(rootDir, { redis: patch }).redis
     : configStore.readConfig(rootDir).redis;
-  const { stdout } = await runText(config.executable || 'redis-cli', redisArgs(config, commandArgs), {
+  const { stdout } = await runText(redisCliExecutable(config), redisArgs(config, commandArgs), {
     env: redisEnv(config),
     timeout,
     cwd: rootDir
@@ -1077,9 +1115,24 @@ async function startService(rootDir, name) {
   if (name === 'redis') {
     const executable = requireBundled(runtime.redis.serverExecutable, 'redis-server');
     configStore.ensureDir(path.join(rootDir, 'redis'));
+    // 端口可能被 Windows 动态端口保留机制占用（bind: Permission denied），
+    // 启动前先探测；若需切换则同步写回配置与 redis.conf，保证客户端能连上。
+    const selected = await pickRedisPort(config.redis);
+    if (selected.changed) {
+      configStore.updateConfig(rootDir, { redis: { port: selected.port } });
+    }
+    // 始终用最终端口重写 conf：覆盖用户手动改过配置端口、但 conf 仍是旧端口的情况。
+    configStore.writeRedisConf(rootDir, selected.port);
     const pid = startDetached(executable, ['redis.conf'], { cwd: path.join(rootDir, 'redis') });
     writeServicePid(rootDir, name, pid);
-    return { name, running: true, pid };
+    return {
+      name,
+      running: true,
+      pid,
+      port: selected.port,
+      portChanged: selected.changed,
+      previousPort: selected.changed ? Number(config.redis.port) || 6379 : undefined
+    };
   }
 
   throw new Error('不支持的内置服务');
@@ -1134,7 +1187,7 @@ async function stopService(rootDir, name) {
   }
 
   if (name === 'redis') {
-    const executable = requireBundled(config.redis.executable || runtime.redis.executable, 'redis-cli');
+    const executable = redisCliExecutable(config.redis);
     try {
       await runText(executable, [
         '-h', String(config.redis.host || '127.0.0.1'),
@@ -1173,7 +1226,7 @@ async function probeService(rootDir, name) {
   }
 
   if (name === 'redis') {
-    const executable = config.redis.executable || 'redis-cli';
+    const executable = redisCliExecutable(config.redis);
     try {
       const output = await runText(executable, [
         '-h', String(config.redis.host || '127.0.0.1'),
@@ -1257,7 +1310,15 @@ async function runAutoStart(rootDir) {
           throw new Error('进程启动后立即退出，请检查端口占用或运行日志');
         }
         setAutoStartState(name, 'started');
-        results.push({ name, label, status: 'started', pid: started.pid });
+        results.push({
+          name,
+          label,
+          status: 'started',
+          pid: started.pid,
+          ...(started.portChanged
+            ? { portChanged: true, port: started.port, previousPort: started.previousPort }
+            : {})
+        });
       } catch (error) {
         setAutoStartState(name, 'failed');
         results.push({ name, label, status: 'failed', error: error?.message || String(error) });
