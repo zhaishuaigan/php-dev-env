@@ -1341,6 +1341,21 @@ tbody tr:hover {
   margin-top: 8px;
 }
 
+.inline-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.inline-link:hover {
+  filter: brightness(1.15);
+}
+
 /* ---------------- Responsive ---------------- */
 
 @media (max-width: 1100px) {

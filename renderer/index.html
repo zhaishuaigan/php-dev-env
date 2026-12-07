@@ -275,7 +275,9 @@
             </div>
             <div class="heading-actions">
               <button id="php-terminal" class="btn btn-secondary" type="button">打开 CLI 终端</button>
-              <button id="php-add" class="btn btn-primary" type="button">添加版本</button>
+              <button id="php-download" class="btn btn-secondary" type="button">官方下载</button>
+              <button id="php-add" class="btn btn-ghost" type="button">添加版本</button>
+              <button id="php-import" class="btn btn-primary" type="button">导入压缩包</button>
             </div>
           </div>
 
@@ -285,7 +287,17 @@
           </div>
 
           <div class="panel">
-            <div class="panel-head"><h2>版本列表</h2><span class="muted small">可添加多个 php.exe 路径</span></div>
+            <div class="panel-head">
+              <div>
+                <h2>版本列表</h2>
+                <span class="muted small">内置版本与导入版本均可切换；导入的 PHP 保存在用户数据目录</span>
+              </div>
+              <span id="php-import-status" class="muted small"></span>
+            </div>
+            <div class="hint">
+              从 <button id="php-download-link" class="inline-link" type="button">PHP 官方下载页</button>
+              获取 Windows <strong>NTS x64 Zip</strong> 包，点击「导入压缩包」选择文件后会自动解压、识别版本并生成 php.ini。
+            </div>
             <div id="php-version-list" class="version-grid"></div>
           </div>
 

@@ -237,8 +237,9 @@ function ensureRedisExtensionLine(content) {
 
 function preparePhpIni(version, rootDir) {
   const runtime = runtimeInfo();
-  const target = path.join(rootDir, 'php', version.iniPathTemplate);
-  const phpDir = path.join(runtime.root, 'php', version.id.replace('php-', ''));
+  // 内置版本靠 id 推导目录；导入版本直接携带 phpDir / iniPath，避免依赖 runtime 布局。
+  const phpDir = version.phpDir || path.join(runtime.root, 'php', version.id.replace('php-', ''));
+  const target = version.iniPath || path.join(rootDir, 'php', version.iniPathTemplate || `${version.id}.ini`);
   const hasRedisDll = fs.existsSync(path.join(phpDir, 'ext', 'php_redis.dll'));
 
   if (fs.existsSync(target)) {
@@ -252,15 +253,18 @@ function preparePhpIni(version, rootDir) {
 
   const source = path.join(phpDir, 'php.ini-development');
   if (!fs.existsSync(source)) return;
-  let content = fs.readFileSync(source, 'utf8');
-  content = content.replace(/^\s*;?\s*extension_dir\s*=.*$/m, `extension_dir = "${toUnixPath(path.join(phpDir, 'ext'))}"`);
+  const raw = fs.readFileSync(source, 'utf8');
+  const newline = raw.includes('\r\n') ? '\r\n' : '\n';
+  // 先统一成 LF：\s 会跨行匹配，CRLF 模板下直接用 \s* 会把上一行注释吞进来。
+  let content = raw.replace(/\r\n/g, '\n');
+  content = content.replace(/^[ \t]*;?[ \t]*extension_dir[ \t]*=.*$/m, `extension_dir = "${toUnixPath(path.join(phpDir, 'ext'))}"`);
   // 只匹配行首紧邻分号的标准配置行，避免把说明文档里的 ";   extension=mysqli" 也启用造成重复加载。
   content = content.replace(/^;extension=(mysqli|pdo_mysql|mbstring|curl|openssl|intl)\b/gm, 'extension=$1');
-  content = content.replace(/^\s*;?\s*date\.timezone\s*=.*$/m, 'date.timezone = Asia/Shanghai');
-  content = content.replace(/^\s*;?\s*session\.save_path\s*=.*$/m, `session.save_path = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);
-  content = content.replace(/^\s*;?\s*upload_tmp_dir\s*=.*$/m, `upload_tmp_dir = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);
+  content = content.replace(/^[ \t]*;?[ \t]*date\.timezone[ \t]*=.*$/m, 'date.timezone = Asia/Shanghai');
+  content = content.replace(/^[ \t]*;?[ \t]*session\.save_path[ \t]*=.*$/m, `session.save_path = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);
+  content = content.replace(/^[ \t]*;?[ \t]*upload_tmp_dir[ \t]*=.*$/m, `upload_tmp_dir = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);
   if (hasRedisDll) content = ensureRedisExtensionLine(content);
-  fs.writeFileSync(target, content, 'utf8');
+  fs.writeFileSync(target, content.replace(/\n/g, newline), 'utf8');
 }
 
 function ensureStructure(rootDir) {
@@ -361,6 +365,7 @@ module.exports = {
   readConfig,
   writeConfig,
   updateConfig,
+  preparePhpIni,
   writeRedisConf,
   readSites,
   writeSites,

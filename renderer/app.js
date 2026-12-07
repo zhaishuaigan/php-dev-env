@@ -1045,6 +1045,38 @@ async function handleTableAction(action) {
 /* ------------------------------ PHP ------------------------------ */
 
 function bindPhpEvents() {
+  const openOfficialDownload = async () => {
+    try {
+      await call('app:openUrl', { url: 'https://windows.php.net/download/' });
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  };
+  $('#php-download').addEventListener('click', openOfficialDownload);
+  $('#php-download-link').addEventListener('click', openOfficialDownload);
+
+  window.stackdesk.onPhpImportProgress?.(({ message }) => {
+    setStatus('#php-import-status', message || '');
+  });
+  $('#php-import').addEventListener('click', async () => {
+    const button = $('#php-import');
+    try {
+      const archivePath = await call('php:selectArchive');
+      if (!archivePath) return;
+      button.disabled = true;
+      setStatus('#php-import-status', '准备导入…');
+      const result = await call('php:importArchive', { archivePath });
+      setStatus('#php-import-status', '');
+      toast(`已导入 ${result.version.name}，可在版本列表中切换`);
+      await loadPhp();
+    } catch (error) {
+      setStatus('#php-import-status', '', false);
+      toast(error.message, 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   $('#php-add').addEventListener('click', () => openPhpVersionModal());
   $('#php-terminal').addEventListener('click', async () => {
     try {
@@ -1097,7 +1129,7 @@ function bindPhpEvents() {
     try {
       if (button.dataset.action === 'active') {
         await call('php:setVersion', { id: version.id });
-        toast(`已切换到 PHP ${version.name}`);
+        toast(`已切换到 ${version.name}`);
         await loadPhp();
       } else if (button.dataset.action === 'test') {
         const info = await call('php:test', { phpPath: version.phpPath });
@@ -1123,7 +1155,7 @@ async function loadPhp() {
   if (info.version) {
     $('#php-active').innerHTML = `
       <div>
-        <strong>PHP ${esc(info.version.name)}</strong>
+        <strong>${esc(info.version.name)}</strong>
         <p>可执行文件：${esc(info.version.phpPath)}</p>
         <p>CLI 启动器：${esc(info.executablePath)}</p>
       </div>

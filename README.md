@@ -9,7 +9,7 @@
 - **服务管理**：总览页卡片开关控制 PHP-CGI / Nginx / MySQL / Redis 启停（含"启动中 / 停止中"状态）；打开软件自动启动所有服务，关闭软件前自动停止所有服务。Redis 启动前会探测端口：若默认 6379 被占用或被 Windows 保留（Hyper-V/WSL2 会保留一段动态端口，导致 `bind: Permission denied`），会自动切换到可用端口（如 16379）并同步更新 `redis.conf` 与客户端连接配置，界面会提示实际端口。
 - **网站管理**：新增 / 编辑站点并自动生成 Nginx vhost，支持 PHP 通用、静态站、SPA、Laravel、ThinkPHP、WordPress、反向代理；操作列可一键「在浏览器中打开」站点，点击根目录可在资源管理器中打开；初始化数据目录后自动创建 `localhost:80` 的 PHP 探针站点。新增 / 编辑 / 保存配置 / 启用停用 / 删除站点后会自动重载 Nginx 使配置立即生效（Nginx 未运行时跳过，下次启动生效；配置有误时站点照常保存并提示重载失败）。
 - **MySQL 管理**：数据库与表浏览、描述、SQL 执行、导入导出。
-- **PHP 管理**：内置 8.3 / 8.4 双版本切换、CLI 终端、常用扩展一键启停、php.ini 编辑。
+- **PHP 管理**：内置 8.3 / 8.4 双版本切换、PHP 官方下载入口、选择 Zip 压缩包一键导入新版本、CLI 终端、常用扩展一键启停、php.ini 编辑。
 - **Redis 管理**：键扫描、查看、统计、增删改。
 - **界面**：无边框窗口、明暗主题、圆形细滚动条。
 
@@ -157,7 +157,7 @@ npm run build:win
 2. 在 `renderer/app.js` 用 `await call('xxx:action', payload)` 调用并处理错误。
 3. 需要新配置项时，在 `main/config.js` 的 `defaultConfig()` 中补默认值；`mergeDefaults()` 会把它合并进旧配置，无需改版本号。
 
-主要 IPC 分组：`app:*`（窗口、向导、配置、路径）、`service:*`（服务）、`site:*` / `nginx:*`、`mysql:*`、`php:*`、`redis:*`。
+主要 IPC 分组：`app:*`（窗口、向导、配置、路径）、`service:*`（服务）、`site:*` / `nginx:*`、`mysql:*`、`php:*`（含 `php:downloadUrl`、`php:selectArchive`、`php:importArchive` 与 `php:importProgress` 进度事件）、`redis:*`。
 
 ### 服务启动流程
 
@@ -191,6 +191,20 @@ PHP 管理页的"常用扩展"通过 `php:listExtensions` / `php:setExtension` �
 - 启用写入 `extension=xxx`，禁用改为 `;extension=xxx`；OPcache 使用 `zend_extension=opcache`。重复配置只会保留第一条生效。
 - 只有内置 PHP 的 `ext/` 目录中存在对应 DLL 时开关才可点击；Redis 扩展已内置（6.3.0，8.3/8.4 各一份）并在初始化时默认启用，若未放置 DLL 则显示"内置未提供"。
 - 修改后如果 PHP-CGI 正在运行，会自动重启使配置立即生效；同时刷新下方 php.ini 编辑器内容。
+
+### PHP 官方下载与压缩包导入
+
+PHP 管理页顶部提供「官方下载」按钮（提示文字中的链接同样可点），通过 `app:openUrl` 在默认浏览器打开 `https://windows.php.net/download/`。建议选择 **Windows NTS x64 Zip** 包，解压结构与官方一致即可。
+
+点击「导入压缩包」选择本地 `.zip` 后，`php:importArchive` 会：
+
+1. 校验 ZIP 文件头，优先用系统 PowerShell `Expand-Archive` 解压，失败时回退到 `tar.exe`；
+2. 在解压结果中查找同时含 `php.exe` 与 `php-cgi.exe` 的最浅目录，执行 `php -v` 解析真实版本号；
+3. 将目录移动到 `%APPDATA%/PHP集成开发环境/php-versions/php-<版本>-<随机码>/`（不在 `runtime/`，重新构建或更新 EXE 不会丢失）；
+4. 用压缩包自带的 `php.ini-development` 生成独立 ini，修正 `extension_dir`、`date.timezone`、`session.save_path`、`upload_tmp_dir`，并默认启用常用扩展；
+5. 以 `source: "imported"` 注册到 `<数据目录>/config/app.json` 的 `php.versions`，界面版本列表立即刷新；**不会自动切换当前激活版本**，避免打断正在运行的站点。
+
+同名/同压缩包重复导入会给出明确提示，需先删除旧版本。导入版本与内置版本一样支持「测试 / 切换 / 删除」，CLI 启动器和 PHP-CGI 会自动指向新路径。若官方包未附带 Redis DLL，扩展面板中 Redis 会显示"内置未提供"，需要手动放入匹配的 `php_redis.dll`。
 
 ### 增加一种内置服务
 
@@ -240,6 +254,8 @@ sh build/install-git-hooks.sh
 **端口被占用**：默认使用 80（站点 vhost）、3306、6379，另 PHP-CGI FastCGI 固定走 127.0.0.1:9000。自动启动会检测进程是否存活，启动后立即退出会在总览提示失败；探针页面 502 通常是 PHP-CGI 未运行。
 
 **改了代码但 EXE 没变化**：需要重新执行 `npm run build:win`。便携版缓存按内容哈希失效，重新构建后首次启动会重新解压一次。
+
+**导入的 PHP 存在哪里**：`%APPDATA%/PHP集成开发环境/php-versions/`，配置文件在 `<数据目录>/config/app.json` 的 `php.versions`（`source: "imported"`）。删除版本只会移除配置，不会删除该目录，可手动清理。
 
 **想恢复首启向导**：删除 `%APPDATA%/PHP集成开发环境/setup.json`（不会删除数据目录）。如果只是换一个工作目录，无需删除该文件，用左下角「重新设置」即可。
 

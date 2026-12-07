@@ -747,6 +747,167 @@ function addPhpVersion(rootDir, input) {
   return version;
 }
 
+/* ------------------------------ PHP 压缩包导入 ------------------------------ */
+
+const PHP_DOWNLOAD_URL = 'https://windows.php.net/download/';
+
+function escapePowerShell(value) {
+  return String(value).replace(/'/g, "''");
+}
+
+// 优先用系统自带的 PowerShell Expand-Archive，失败时回退到 tar.exe（Win10 1803+ 内置 bsdtar）。
+async function extractZipArchive(archivePath, targetDir) {
+  configStore.ensureDir(targetDir);
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const candidates = [];
+  const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  if (fs.existsSync(powershell)) {
+    const script = `Expand-Archive -LiteralPath '${escapePowerShell(archivePath)}' -DestinationPath '${escapePowerShell(targetDir)}' -Force -ErrorAction Stop`;
+    candidates.push({
+      label: 'PowerShell',
+      command: powershell,
+      args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script]
+    });
+  }
+  const tar = path.join(systemRoot, 'System32', 'tar.exe');
+  if (fs.existsSync(tar)) {
+    candidates.push({ label: 'tar', command: tar, args: ['-xf', archivePath, '-C', targetDir] });
+  }
+
+  let lastError = null;
+  for (const candidate of candidates) {
+    try {
+      const result = await runCommand(candidate.command, candidate.args, {
+        cwd: targetDir,
+        timeout: 10 * 60 * 1000
+      });
+      if (result.code === 0) return candidate.label;
+      const detail = result.stderr.toString('utf8').trim() || result.stdout.toString('utf8').trim();
+      lastError = new Error(`${candidate.label} 解压失败：${detail || `退出码 ${result.code}`}`);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError || new Error('系统未提供可用的 ZIP 解压工具（需要 PowerShell 或 tar.exe）');
+}
+
+// 官方 zip 通常带一层 php-x.y.z-Win32-vsXX-x64/ 目录，这里按路径深度找 php.exe。
+function findPhpDirectory(root, maxDepth = 4) {
+  const queue = [{ dir: root, depth: 0 }];
+  const found = [];
+  while (queue.length) {
+    const { dir, depth } = queue.shift();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const names = new Set(entries.map((entry) => entry.name.toLowerCase()));
+    if (names.has('php.exe') && names.has('php-cgi.exe')) found.push(dir);
+    if (depth < maxDepth) {
+      entries.filter((entry) => entry.isDirectory()).forEach((entry) => {
+        queue.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
+      });
+    }
+  }
+  return found.sort((left, right) => left.length - right.length)[0] || '';
+}
+
+async function detectPhpBanner(phpPath) {
+  const { stdout } = await runText(phpPath, ['-v'], {
+    cwd: path.dirname(phpPath),
+    timeout: 20000
+  });
+  const lines = stdout.replace(/\r/g, '').split('\n').map((line) => line.trim()).filter(Boolean);
+  const banner = lines.find((line) => /^PHP\s/i.test(line)) || lines[0] || '';
+  const matched = banner.match(/PHP\s+(\d+\.\d+\.\d+(?:[A-Za-z0-9_.-]*)?)/i);
+  if (!matched) throw new Error(`无法识别 PHP 版本：${banner || 'php -v 无输出'}`);
+  return { banner, version: matched[1] };
+}
+
+async function importPhpArchive(rootDir, archivePath, installRoot, onProgress) {
+  const report = (message) => {
+    if (typeof onProgress === 'function') onProgress(message);
+  };
+  const file = String(archivePath || '').trim();
+  if (!file) throw new Error('请选择 PHP 压缩包');
+  if (!fs.existsSync(file)) throw new Error('压缩包不存在或已被移动');
+  if (!/\.zip$/i.test(file)) throw new Error('仅支持导入 .zip 格式的 PHP 压缩包');
+  const stat = fs.statSync(file);
+  if (!stat.isFile() || stat.size < 4) throw new Error('压缩包为空或无效');
+  const handle = fs.openSync(file, 'r');
+  const signature = Buffer.alloc(4);
+  try {
+    fs.readSync(handle, signature, 0, 4, 0);
+  } finally {
+    fs.closeSync(handle);
+  }
+  if (!['504b0304', '504b0506'].includes(signature.toString('hex'))) {
+    throw new Error('文件格式不正确，请选择 PHP 官网下载的 .zip 压缩包');
+  }
+
+  const baseDir = installRoot || path.join(os.tmpdir(), 'php-ide-versions');
+  configStore.ensureDir(baseDir);
+  const tempDir = path.join(baseDir, `.import-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+
+  try {
+    report('正在解压 PHP 压缩包…');
+    const method = await extractZipArchive(file, tempDir);
+
+    report('正在识别 PHP 版本…');
+    const phpDir = findPhpDirectory(tempDir);
+    if (!phpDir) {
+      throw new Error('压缩包中未找到 php.exe 与 php-cgi.exe，请确认下载的是 PHP Windows 官方 Zip 包');
+    }
+    const { banner, version } = await detectPhpBanner(path.join(phpDir, process.platform === 'win32' ? 'php.exe' : 'php'));
+
+    const config = configStore.readConfig(rootDir);
+    const alreadyImported = config.php.versions.find((item) =>
+      item.source === 'imported' && (samePath(item.archivePath, file) || item.version === version)
+    );
+    if (alreadyImported) {
+      throw new Error(`该 PHP 版本已导入：${alreadyImported.name}（如需更换请先删除旧版本）`);
+    }
+
+    report('正在安装 PHP 并生成配置…');
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const targetDir = path.join(baseDir, `php-${version}-${suffix}`);
+    if (fs.existsSync(targetDir)) throw new Error('目标目录已存在，请重试');
+    fs.renameSync(phpDir, targetDir);
+
+    const usedNames = new Set(config.php.versions.map((item) => item.name));
+    let name = `PHP ${version}（导入）`;
+    let serial = 2;
+    while (usedNames.has(name)) name = `PHP ${version}（导入 ${serial++}）`;
+
+    const executable = process.platform === 'win32' ? 'php.exe' : 'php';
+    const imported = {
+      id: `php-imported-${version}-${suffix}`,
+      name,
+      phpPath: path.join(targetDir, executable),
+      phpCgiPath: path.join(targetDir, process.platform === 'win32' ? 'php-cgi.exe' : 'php-cgi'),
+      iniPath: path.join(rootDir, 'php', `php-imported-${version}-${suffix}.ini`),
+      phpDir: targetDir,
+      source: 'imported',
+      version,
+      banner,
+      archivePath: file
+    };
+    // 用压缩包自带的 php.ini-development 生成独立 ini；目录与路径均指向导入后的实际位置。
+    configStore.preparePhpIni(imported, rootDir);
+    addPhpVersion(rootDir, imported);
+    report('导入完成');
+    return { version: imported, method, iniPath: imported.iniPath, phpDir: targetDir };
+  } finally {
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      // 临时目录清理失败不影响导入结果，下次启动可再次清理。
+    }
+  }
+}
+
 function removePhpVersion(rootDir, id) {
   const config = configStore.readConfig(rootDir);
   const version = config.php.versions.find((item) => item.id === id);
@@ -1422,8 +1583,10 @@ module.exports = {
   ensureDefaultSite,
   nginxAction,
   reloadNginxIfRunning,
+  PHP_DOWNLOAD_URL,
   testPhp,
   addPhpVersion,
+  importPhpArchive,
   removePhpVersion,
   setPhpVersion,
   phpCliInfo,

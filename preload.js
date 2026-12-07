@@ -13,5 +13,8 @@ contextBridge.exposeInMainWorld('stackdesk', {
   call: (channel, payload) => invoke(channel, payload),
   onWindowMaximized: (callback) => {
     ipcRenderer.on('window:maximized', (event, value) => callback(value));
+  },
+  onPhpImportProgress: (callback) => {
+    ipcRenderer.on('php:importProgress', (event, payload) => callback(payload));
   }
 });

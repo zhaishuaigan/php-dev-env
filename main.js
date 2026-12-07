@@ -312,8 +312,29 @@ ipcMain.handle('mysql:export', async (event, payload = {}) =>
 
 /* ------------------------------ PHP 管理 ------------------------------ */
 
+ipcMain.handle('php:downloadUrl', async () => services.PHP_DOWNLOAD_URL);
 ipcMain.handle('php:test', async (event, payload = {}) => services.testPhp(requireRoot(), payload.phpPath));
 ipcMain.handle('php:addVersion', async (event, payload) => services.addPhpVersion(requireRoot(), payload));
+ipcMain.handle('php:selectArchive', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '选择 PHP Windows Zip 压缩包',
+    filters: [
+      { name: 'PHP 压缩包', extensions: ['zip'] },
+      { name: '所有文件', extensions: ['*'] }
+    ],
+    properties: ['openFile']
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  return result.filePaths[0];
+});
+// 导入的 PHP 放在用户数据目录（而非 runtime），便携版解压缓存更新时不会丢失。
+ipcMain.handle('php:importArchive', async (event, payload = {}) => {
+  const rootDir = requireRoot();
+  const installRoot = path.join(app.getPath('userData'), 'php-versions');
+  return services.importPhpArchive(rootDir, payload.archivePath, installRoot, (message) => {
+    if (!event.sender.isDestroyed()) event.sender.send('php:importProgress', { message });
+  });
+});
 ipcMain.handle('php:removeVersion', async (event, payload) => services.removePhpVersion(requireRoot(), payload.id));
 ipcMain.handle('php:setVersion', async (event, payload) => services.setPhpVersion(requireRoot(), payload.id));
 ipcMain.handle('php:cliInfo', async () => services.phpCliInfo(requireRoot()));
