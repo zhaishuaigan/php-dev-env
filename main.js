@@ -1,10 +1,11 @@
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage } = require('electron');
 const configStore = require('./main/config');
 const services = require('./main/services');
 
 let mainWindow = null;
+let tray = null;
 
 function setupFile() {
   return path.join(app.getPath('userData'), 'setup.json');
@@ -86,6 +87,55 @@ function createWindow() {
   });
 }
 
+// 托盘图标：开发模式取项目 build/icon.ico，打包模式取随 EXE 分发的 resources/icon.ico。
+function trayIcon() {
+  const candidates = app.isPackaged
+    ? [path.join(process.resourcesPath, 'icon.ico'), path.join(__dirname, 'build', 'icon.ico')]
+    : [path.join(__dirname, 'build', 'icon.ico')];
+  for (const file of candidates) {
+    if (fs.existsSync(file)) return nativeImage.createFromPath(file);
+  }
+  return nativeImage.createEmpty();
+}
+
+function restoreWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  mainWindow.show();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.focus();
+}
+
+function ensureTray() {
+  if (tray) return tray;
+  tray = new Tray(trayIcon());
+  tray.setToolTip('PHP 集成开发环境');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '显示主界面', click: restoreWindow },
+    { type: 'separator' },
+    { label: '退出', click: () => closeApplication() }
+  ]));
+  // Windows 下单击托盘图标即恢复窗口；双击事件同样处理，兼容不同系统习惯。
+  tray.on('click', restoreWindow);
+  tray.on('double-click', restoreWindow);
+  return tray;
+}
+
+// 隐藏到托盘：只隐藏窗口，服务继续在后台运行，不触发停服流程。
+function hideToTray() {
+  ensureTray();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+}
+
+function destroyTray() {
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
+}
+
 app.whenReady().then(async () => {
   createWindow();
   // 已有配置时补齐内置环境与默认探针站点，再拉起服务；runtime 首次安装可能较慢，避免服务指向旧路径。
@@ -125,6 +175,7 @@ async function closeApplication() {
   quitting = true;
   const setup = readSetup();
   if (!setup) {
+    destroyTray();
     closed = true;
     app.quit();
     return;
@@ -137,6 +188,7 @@ async function closeApplication() {
   }
   sendShutdown({ phase: 'done' });
   // 停服完成后才可真正关闭窗口；给渲染进程一点时间显示完成态。
+  destroyTray();
   closed = true;
   setTimeout(() => app.quit(), 250);
 }
@@ -167,6 +219,12 @@ ipcMain.handle('window:action', async (event, payload = {}) => {
   else if (action === 'maximize') {
     if (mainWindow.isMaximized()) mainWindow.unmaximize();
     else mainWindow.maximize();
+  } else if (action === 'hide-to-tray') {
+    // 后台运行：只隐藏窗口，服务继续运行；由托盘图标恢复。
+    hideToTray();
+  } else if (action === 'restore') {
+    // 显示主界面（与托盘图标点击同一逻辑）。
+    restoreWindow();
   } else if (action === 'close') {
     // 关闭前先停完所有服务，再由 closeApplication 触发退出。
     closeApplication();

@@ -555,7 +555,14 @@ function bindGlobalEvents() {
     }
   });
 
-  $('#refresh-btn').addEventListener('click', () => loadView(state.currentView, true));
+  $('#background-btn').addEventListener('click', async () => {
+    try {
+      // 窗口随即隐藏，不弹 toast（隐藏后不可见，恢复时反而会残留）。
+      await call('window:action', { action: 'hide-to-tray' });
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
   $('#open-root').addEventListener('click', async () => {
     try {
       await call('app:openPath', { path: state.bootstrap.rootDir });
