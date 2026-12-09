@@ -122,7 +122,7 @@ npm run build:win
 构建脚本说明：
 
 - `prebuild:win` → `build/patch-portable.js`：临时替换 electron-builder 的 portable NSIS 模板。
-- `build:win`：electron-builder 打包，`extraResources` 会把整个 `runtime/` 打进 EXE；图标取 `build/icon.ico`，启动画面取 `build/splash.bmp`。
+- `build:win`：electron-builder 打包，`extraResources` 会把整个 `runtime/` 打进 EXE；图标取 `build/icon.ico`，启动画面取 `build/splash.bmp`（多帧动画见下）。
 - `postbuild:win` → `build/patch-portable.js restore`：恢复 node_modules 中的原始模板。
 
 默认 portable 模板每次启动都会删除缓存并重新解压 494 MB 运行时。本项目改用 `build/portable-cache.nsi` 实现真正的缓存复用：
@@ -130,6 +130,8 @@ npm run build:win
 - 缓存目录：`%LOCALAPPDATA%\PHPIDE-1.1.0`（不在 `%TEMP%`，避免被系统清理）。
 - 缓存标记：`cache-version.txt`，内容是源码 + 运行时内容哈希；任何改动都会使缓存失效并重新解压。
 - 需要强制重新解压时，删除上述目录即可。
+
+首次解压约 500 MB，为避免看起来像卡死，启动画面采用多帧动画：`build/make-splash.py` 生成 11 帧（`build/splash-frames/frame-01.bmp` ~ `frame-11.bmp`，含进度条与阶段文字），`portable-cache.nsi` 把解压拆成 10 个阶段，每阶段用 `BgImage::SetBg` 切换一帧，从「正在初始化 5%」逐步推进到「正在启动应用 100%」。重绘图标后只需运行 `python build/make-splash.py` 即可同步刷新全部帧。
 
 ## 项目结构
 
@@ -146,8 +148,10 @@ npm run build:win
 │   └── styles.css           # 明暗主题与滚动条样式
 ├── build/
 │   ├── icon.ico / icon.png  # 应用图标
-│   ├── splash.bmp           # 首次解压期间显示的启动画面
-│   ├── portable-cache.nsi   # 自定义便携版缓存模板
+│   ├── splash.bmp           # 启动画面第一帧（electron-builder 入口）
+│   ├── splash-frames/       # 启动画面 11 帧动画（进度条 + 阶段文字）
+│   ├── make-splash.py       # 启动画面帧生成脚本（依赖 Pillow）
+│   ├── portable-cache.nsi   # 自定义便携版缓存模板 + 分阶段切帧
 │   ├── patch-portable.js    # 构建前替换 / 构建后恢复模板
 │   └── install-git-hooks.sh # 安装自动推送钩子
 ├── runtime/                 # 内置运行时（不入库，需自行准备）
