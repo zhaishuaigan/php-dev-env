@@ -32,26 +32,49 @@ Section
     HideWindow
   !endif
 
-  ; 默认解压到插件目录（临时），设置了 UNPACK_DIR_NAME 时使用持久缓存目录
+  ; 默认解压到插件目录（临时），设置了 UNPACK_DIR_NAME 时使用持久缓存目录。
   StrCpy $INSTDIR "$PLUGINSDIR\app"
   !ifdef UNPACK_DIR_NAME
-    StrCpy $INSTDIR "$LOCALAPPDATA\${UNPACK_DIR_NAME}"
+    ; 缓存按版本分子目录：$LOCALAPPDATA\<UNPACK_DIR_NAME>\<VERSION>。
+    ; 关键：源码改动会让签名(VERSION)变化，若仍原地覆盖旧缓存，而旧实例正在运行、
+    ; 占用其中的 dll/exe，NSIS 的 CopyFiles 会失败并弹"应用无法关闭"。
+    ; 分版本目录后新版本写到全新目录，不碰旧实例占用的文件。
+    StrCpy $R5 "$LOCALAPPDATA\${UNPACK_DIR_NAME}"
+    StrCpy $INSTDIR "$R5\${VERSION}"
   !endif
 
-  ; 缓存有效性判断：标记文件存在且 VERSION 目录存在则直接复用，跳过解压
-  StrCpy $R1 "0"
+  ; 缓存有效性判断：当前版本目录里存在就绪标记即可直接复用，跳过解压
   !ifdef UNPACK_DIR_NAME
-    IfFileExists "$INSTDIR\cache-version.txt" 0 cache_invalid
-      FileOpen $R0 "$INSTDIR\cache-version.txt" r
-      IfErrors cache_invalid
-      FileRead $R0 $R2
-      FileClose $R0
-      StrCmp $R2 "${VERSION}" cache_valid cache_invalid
+    IfFileExists "$INSTDIR\app-ready.flag" cache_valid cache_invalid
+  !else
+    Goto cache_invalid
   !endif
 
   cache_invalid:
-    ; 缓存不存在或版本不一致：清理后重新解压
+    ; 清理旧版本缓存目录（仍被旧实例占用的会删不掉，忽略即可，下次再清）。
+    !ifdef UNPACK_DIR_NAME
+      CreateDirectory "$R5"
+      ClearErrors
+      FindFirst $R3 $R4 "$R5\*"
+      cleanup_loop:
+        StrCmp $R4 "" cleanup_done
+        StrCmp $R4 "." cleanup_next
+        StrCmp $R4 ".." cleanup_next
+        StrCmp $R4 "${VERSION}" cleanup_next
+        ClearErrors
+        RMDir /r "$R5\$R4"
+        Delete "$R5\$R4"
+      cleanup_next:
+        FindNext $R3 $R4
+        Goto cleanup_loop
+      cleanup_done:
+      FindClose $R3
+    !endif
+
+    ; 清理当前版本残留目录后重新解压
     RMDir /r $INSTDIR
+    CreateDirectory $INSTDIR
+    SetOutPath $INSTDIR
 
     !ifdef APP_DIR_64
       !ifdef APP_DIR_ARM64
@@ -85,10 +108,9 @@ Section
       !insertmacro extractEmbeddedAppPackage
     !endif
 
-    ; 写入版本标记文件，供下次启动判断
-    FileOpen $R0 "$INSTDIR\cache-version.txt" w
+    ; 写入就绪标记文件，供下次启动判断
+    FileOpen $R0 "$INSTDIR\app-ready.flag" w
     IfErrors cache_valid
-    FileWrite $R0 "${VERSION}"
     FileClose $R0
 
   cache_valid:
