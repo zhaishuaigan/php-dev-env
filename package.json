@@ -8,7 +8,8 @@
     "start": "electron .",
     "dev": "electron . --dev",
     "check": "node --check main.js && node --check main/config.js && node --check main/services.js && node --check preload.js && node --check renderer/app.js",
-    "prebuild:win": "node build/patch-portable.js",
+    "clean:cache": "node build/clean-before-build.js",
+    "prebuild:win": "node build/clean-before-build.js && node build/patch-portable.js",
     "build:win": "electron-builder --win portable",
     "postbuild:win": "node build/patch-portable.js restore"
   },

@@ -122,7 +122,7 @@ npm run build:win
 
 构建脚本说明：
 
-- `prebuild:win` → `build/patch-portable.js`：临时替换 electron-builder 的 portable NSIS 模板。
+- `prebuild:win` → `build/clean-before-build.js` → `build/patch-portable.js`：**打包前先清理可再生缓存**（见下），再临时替换 electron-builder 的 portable NSIS 模板。
 - `build:win`：electron-builder 打包，`extraResources` 会把整个 `runtime/` 打进 EXE；图标取 `build/icon.ico`，首次解压引导图取 `build/splash.bmp`（启动动画见下）。
 - `postbuild:win` → `build/patch-portable.js restore`：恢复 node_modules 中的原始模板。
 
@@ -131,6 +131,14 @@ npm run build:win
 - 缓存目录：`%LOCALAPPDATA%\PHPIDE-1.1.0\<版本哈希>`（不在 `%TEMP%`，避免被系统清理）。**按版本分子目录**：源码改动导致哈希变化时，新版本解压到新目录，不覆盖旧实例正在占用的文件，避免自解压时报「应用无法关闭」；启动时自动清理不再使用的旧版本目录（被占用的留到下次）。
 - 缓存标记：版本子目录下的 `app-ready.flag`；目录名本身就是源码 + 运行时内容哈希，任何改动都会使旧缓存失效并触发新版本解压。
 - 需要强制重新解压时，删除 `%LOCALAPPDATA%\PHPIDE-1.1.0` 目录即可。
+
+**打包前缓存清理**：每次 `npm run build:win` 会先执行 `build/clean-before-build.js`，避免反复调试时缓存叠加占满磁盘：
+
+- 删除 `dist/win-unpacked`、`dist/win-unpacked.tmp` 及历史 `*-old-*` 目录（每次打包必然重建，约 850 MB）。
+- 删除便携版运行缓存中的旧版本目录，只按修改时间保留最新一个（下次启动无需重新解压）。
+- 删除本项目调试脚本在 `%TEMP%` 下留下的 `php86-ini-test*`、`phpini-repair-*`、`phpide-*` 等临时目录。
+- **不会删除**：工作目录数据（`dist/data`）、用户导入的 PHP 版本（`%TEMP%\php-ide-versions`、`%APPDATA%\PHP集成开发环境\php-versions`）、Electron / npm 下载缓存（删掉后需重新下载，网络不稳会导致打包失败）。
+- 目录被占用时只警告、不中断构建。也可单独执行 `npm run clean:cache` 手动清理，或加 `--dry-run` 预览清理范围。
 
 启动画面分两层，各自负责 Electron 启动前后的一段：
 
