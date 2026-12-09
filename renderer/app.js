@@ -23,6 +23,8 @@ const state = {
   servicePending: {}
 };
 
+const SERVICE_LABELS = { php: 'PHP-CGI', nginx: 'Nginx', mysql: 'MySQL', redis: 'Redis' };
+
 const VIEW_TITLES = {
   dashboard: ['总览', '查看各模块状态与数据概况'],
   sites: ['网站管理', '站点与 Nginx 虚拟主机配置'],
@@ -535,19 +537,30 @@ function bindGlobalEvents() {
     if (!toggle || toggle.disabled) return;
     const service = toggle.dataset.serviceToggle;
     const action = state.services[service]?.running ? 'stop' : 'start';
+    const verb = action === 'start' ? '启动' : '停止';
+    const label = SERVICE_LABELS[service] || service;
     try {
+      // 先立即切到"启动中/停止中"并禁用开关，避免用户重复点击。
       state.servicePending[service] = action === 'start' ? 'starting' : 'stopping';
       renderServiceToggles();
       if (service === 'mysql' && action === 'start') {
         toast('首次启动 MySQL 会初始化数据目录，可能需要几十秒');
       }
+      // 主进程会在探测确认实际状态后才 resolve，这里才会进入成功分支。
       const result = await call(`service:${action}`, { service });
       delete state.servicePending[service];
-      toast(`${result.name || service} 已${action === 'start' ? '启动' : '停止'}`);
+      const statuses = await loadServices();
+      const running = Boolean(statuses[service]?.running);
+      if (running !== (action === 'start')) {
+        throw new Error(`${label} ${verb}后状态未确认，请查看服务状态或刷新`);
+      }
       if (result.portChanged) {
         toast(`Redis 原端口 ${result.previousPort} 不可用，已自动切换到 ${result.port}，连接配置已同步`, 'error');
       }
-      await Promise.all([loadServices(), loadStats()]);
+      // 状态已刷新且与目标一致，此时才提示成功，避免出现"操作中却已成功"。
+      toast(`${label} 已${verb}`);
+      // 统计卡片只做后台刷新：Redis 刚停止时探测可能较慢，不能挡住成功提示。
+      loadStats().catch(() => {});
     } catch (error) {
       delete state.servicePending[service];
       toast(error.message, 'error');
@@ -647,6 +660,7 @@ async function loadStats() {
 async function loadServices() {
   state.services = await call('service:list');
   renderServiceToggles();
+  return state.services;
 }
 
 function renderServiceToggles() {
@@ -661,7 +675,7 @@ function renderServiceToggles() {
     toggle.setAttribute('aria-checked', String(running));
     toggle.disabled = Boolean(pending);
     if (pending) {
-      const text = pending === 'starting' ? '启动中' : '停止中';
+      const text = pending === 'starting' ? '启动中…' : '停止中…';
       toggle.setAttribute('aria-label', `${item.name || key} ${text}`);
       toggle.title = `${item.name || key} ${text}，请稍候`;
       if (label) {

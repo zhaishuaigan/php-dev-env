@@ -491,13 +491,21 @@ ipcMain.handle('app:getRuntimeInfo', async () => configStore.runtimeInfo(require
 
 ipcMain.handle('service:list', async () => services.serviceStatuses(requireRoot()));
 
-ipcMain.handle('service:start', async (event, payload = {}) =>
-  services.startService(requireRoot(), payload.service)
-);
+ipcMain.handle('service:start', async (event, payload = {}) => {
+  const rootDir = requireRoot();
+  const result = await services.startService(rootDir, payload.service);
+  // 等探测确认服务真的运行起来才返回，界面此时才能提示"启动成功"。
+  await services.waitForServiceState(rootDir, payload.service, true);
+  return result;
+});
 
-ipcMain.handle('service:stop', async (event, payload = {}) =>
-  services.stopService(requireRoot(), payload.service)
-);
+ipcMain.handle('service:stop', async (event, payload = {}) => {
+  const rootDir = requireRoot();
+  const result = await services.stopService(rootDir, payload.service);
+  // 等探测确认进程确实退出才返回，避免提前提示"停止成功"。
+  await services.waitForServiceState(rootDir, payload.service, false);
+  return result;
+});
 
 ipcMain.handle('service:autoStart', async () => services.autoStartAll(requireRoot()));
 ipcMain.handle('service:autoStartStatus', async () => services.getAutoStartStatus());

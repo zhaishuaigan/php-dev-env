@@ -1403,6 +1403,21 @@ async function probeService(rootDir, name) {
   return { running: false, pid: null };
 }
 
+// 手工启动 / 停止后确认实际状态：IPC 不再在「进程刚拉起」时就返回成功。
+// 启动后 PID 存活或可连通即算完成；停止后必须探测不到运行实例才算完成。
+async function waitForServiceState(rootDir, name, expectedRunning, timeout = 5000) {
+  const labels = { php: 'PHP-CGI', nginx: 'Nginx', mysql: 'MySQL', redis: 'Redis' };
+  const label = labels[name] || name;
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const status = await probeService(rootDir, name);
+    if (Boolean(status.running) === Boolean(expectedRunning)) return status;
+    if (Date.now() >= deadline) break;
+    await sleep(200);
+  }
+  throw new Error(`${label} ${expectedRunning ? '启动' : '停止'}后状态未确认，请稍后刷新或查看运行日志`);
+}
+
 async function serviceStatuses(rootDir) {
   const runtime = configStore.runtimeInfo(rootDir);
   const config = configStore.readConfig(rootDir);
@@ -1610,6 +1625,7 @@ module.exports = {
   startService,
   stopService,
   serviceStatuses,
+  waitForServiceState,
   autoStartAll,
   getAutoStartStatus,
   resetAutoStart,
