@@ -1,7 +1,11 @@
-"""生成 NSIS 便携版首次解压期间的静态引导图 build/splash.bmp。
+"""生成 NSIS 便携版首次解压期间的引导图与动画：
 
-Electron 尚未启动时 NSIS 只能显示静态 BMP，因此这里只生成一张引导图；
-真正的启动动画由 Electron 启动窗口（renderer/splash.html）接管。
+- build/splash.bmp : electron-builder 要求的静态 BMP，同时作为 GIF 加载失败时的回退图
+- build/splash.gif : AnimGif 插件在 BgImage 背景窗口上叠加播放的循环动画
+
+Electron 尚未启动时 NSIS 只能显示静态位图，但内置 AnimGif 插件后可以在
+BgImage 创建的背景窗口上叠加 GIF。Electron 启动后的实时进度动画仍由
+renderer/splash.html 接管。
 
 依赖 Pillow：python -m pip install pillow
 图标取 build/icon.png（透明背景），每次重绘图标后重跑本脚本即可同步。
@@ -15,6 +19,8 @@ BUILD = ROOT / "build"
 
 W, H = 640, 400
 TEXT = "正在初始化，请稍候..."
+FRAME_COUNT = 16
+GIF_DURATION_MS = 90
 
 
 def font(size, bold=False):
@@ -30,7 +36,7 @@ def font(size, bold=False):
     return ImageFont.load_default()
 
 
-def main():
+def make_frame(index):
     img = Image.new("RGB", (W, H), (11, 11, 12))
     d = ImageDraw.Draw(img)
 
@@ -65,29 +71,64 @@ def main():
     start_x = (W - (spinner_d + gap + text_w)) // 2
     cy = 270
     cx = start_x + spinner_d // 2
+    angle = (index * 360) // FRAME_COUNT
     d.arc(
         [cx - spinner_d // 2, cy - spinner_d // 2, cx + spinner_d // 2, cy + spinner_d // 2],
-        start=20,
-        end=305,
+        start=angle,
+        end=angle + 285,
         fill=(150, 118, 255),
         width=3,
     )
     d.text((start_x + spinner_d + gap, cy), TEXT, font=f, fill=(176, 176, 186), anchor="lm")
 
-    # 进度条（静态引导图只做视觉占位，不给具体百分比）
+    # 进度条：GIF 只表达“正在工作”，不伪装真实解压百分比
     bar_x, bar_y, bar_w, bar_h = 120, 330, 400, 6
     d.rounded_rectangle(
         [bar_x, bar_y, bar_x + bar_w, bar_y + bar_h], radius=3, fill=(44, 44, 49)
     )
-    d.rounded_rectangle(
-        [bar_x, bar_y, bar_x + int(bar_w * 0.12), bar_y + bar_h],
-        radius=3,
-        fill=(124, 92, 240),
+    highlight_w = 100
+    offset = int((bar_w + highlight_w) * index / FRAME_COUNT) - highlight_w
+    left = max(bar_x, bar_x + offset)
+    right = min(bar_x + bar_w, bar_x + offset + highlight_w)
+    if right > left:
+        d.rounded_rectangle(
+            [left, bar_y, right, bar_y + bar_h], radius=3, fill=(124, 92, 240)
+        )
+
+    return img
+
+
+def quantize_frames(frames):
+    """用统一调色板量化，避免 GIF 播放时背景颜色闪烁。"""
+    sheet = Image.new("RGB", (W, H * len(frames)))
+    for i, frame in enumerate(frames):
+        sheet.paste(frame, (0, i * H))
+    palette_img = sheet.quantize(colors=256, method=Image.Quantize.MEDIANCUT)
+    return [frame.quantize(palette=palette_img, dither=Image.Dither.NONE) for frame in frames]
+
+
+def main():
+    frames = [make_frame(i) for i in range(FRAME_COUNT)]
+
+    # NSIS BgImage 只接受 BMP，保留第一帧作为背景/回退图
+    bmp_out = BUILD / "splash.bmp"
+    frames[0].save(bmp_out, format="BMP")
+
+    # AnimGif 插件叠加播放的循环动画
+    gif_frames = quantize_frames(frames)
+    gif_out = BUILD / "splash.gif"
+    gif_frames[0].save(
+        gif_out,
+        format="GIF",
+        save_all=True,
+        append_images=gif_frames[1:],
+        duration=GIF_DURATION_MS,
+        loop=0,
+        optimize=True,
+        disposal=2,
     )
 
-    out = BUILD / "splash.bmp"
-    img.save(out, format="BMP")
-    print(f"generated {out}")
+    print(f"generated {bmp_out} and {gif_out} ({FRAME_COUNT} frames)")
 
 
 if __name__ == "__main__":

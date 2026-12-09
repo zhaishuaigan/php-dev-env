@@ -123,7 +123,7 @@ npm run build:win
 构建脚本说明：
 
 - `prebuild:win` → `build/clean-before-build.js` → `build/patch-portable.js`：**打包前先清理可再生缓存**（见下），再临时替换 electron-builder 的 portable NSIS 模板。
-- `build:win`：electron-builder 打包，`extraResources` 会把整个 `runtime/` 打进 EXE；图标取 `build/icon.ico`，首次解压引导图取 `build/splash.bmp`（启动动画见下）。
+- `build:win`：electron-builder 打包，`extraResources` 会把整个 `runtime/` 打进 EXE；图标取 `build/icon.ico`，首次解压引导图取 `build/splash.bmp`，并通过内置 AnimGif 插件叠加播放 `build/splash.gif`（启动动画见下）。
 - `postbuild:win` → `build/patch-portable.js restore`：恢复 node_modules 中的原始模板。
 
 默认 portable 模板每次启动都会删除缓存并重新解压 494 MB 运行时。本项目改用 `build/portable-cache.nsi` 实现真正的缓存复用：
@@ -142,7 +142,7 @@ npm run build:win
 
 启动画面分两层，各自负责 Electron 启动前后的一段：
 
-1. **NSIS 静态引导图**（Electron 尚未运行时）：首次解压约 500 MB 期间显示 `build/splash.bmp` 单帧静态图，避免黑屏。由 `build/make-splash.py` 生成，重绘图标后运行 `python build/make-splash.py` 同步刷新。
+1. **NSIS 解压动画**（Electron 尚未运行时）：首次解压约 500 MB 期间，`BgImage` 先显示 `build/splash.bmp` 作为背景/回退，再由内置 AnimGif 插件在同一个背景窗口上叠加播放 `build/splash.gif` 循环动画。两个文件都由 `build/make-splash.py` 生成，重绘图标后运行 `python build/make-splash.py` 即可同步刷新。插件 DLL 放在 `build/x86-unicode` / `build/x86-ansi`，electron-builder 会自动加入 NSIS 插件搜索路径；若 GIF 加载失败，静态 BMP 仍可正常显示。
 2. **Electron 启动窗口**（应用起来后）：主进程在 `app.whenReady()` 先创建无边框启动窗口（`renderer/splash.html`），把内置环境复制进度、逐服务启动状态实时推给它，显示旋转指示器、平滑进度条和四服务状态列表；全部就绪后关闭窗口并显示主界面。首次选择工作目录、重新设置工作目录也都复用这个启动窗口：确认目录后先显示启动页，在页内完成解压、配置与四个服务的启动，完成后才进入主界面。启动 / 初始化阶段完成的自动启动结果通过 `app:getBootstrap` 或 `app:setup` / `app:switchRootDir` 的返回值交给渲染进程直接渲染，避免重复显示启动遮罩。
 
 首次启动走完整流程；后续启动因缓存复用会很快，启动窗口至少停留约 700ms 避免闪烁。
@@ -165,9 +165,12 @@ npm run build:win
 │   └── splash-preload.js    # 启动窗口 contextBridge（暴露 onProgress）
 ├── build/
 │   ├── icon.ico / icon.png  # 应用图标
-│   ├── splash.bmp           # NSIS 首次解压静态引导图（electron-builder 入口）
-│   ├── make-splash.py       # 静态引导图生成脚本（依赖 Pillow）
-│   ├── portable-cache.nsi   # 自定义便携版缓存模板（复用缓存 + 静态引导图）
+│   ├── splash.bmp           # NSIS 静态引导图（electron-builder 要求，兼作回退）
+│   ├── splash.gif           # NSIS 解压阶段循环播放的 GIF 动画
+│   ├── make-splash.py       # 同时生成 BMP 与 GIF（依赖 Pillow）
+│   ├── x86-unicode/         # AnimGif 插件（Unicode NSIS）
+│   ├── x86-ansi/            # AnimGif 插件（ANSI NSIS）
+│   ├── portable-cache.nsi   # 自定义便携版缓存模板（复用缓存 + GIF 引导动画）
 │   ├── patch-portable.js    # 构建前替换 / 构建后恢复模板
 │   └── install-git-hooks.sh # 安装自动推送钩子
 ├── runtime/                 # 内置运行时（不入库，需自行准备）

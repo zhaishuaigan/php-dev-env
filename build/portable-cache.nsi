@@ -19,11 +19,20 @@ Function .onGUIInit
   InitPluginsDir
 
   !ifdef SPLASH_IMAGE
-    ; 首次解压期间的静态引导图（Electron 尚未启动，只能显示 BMP）。
-    ; 真正的启动动画由 Electron 启动窗口在应用起来后接管。
+    ; 首次解压期间的引导图：BgImage 先铺静态 BMP（也作为 GIF 加载失败时的回退），
+    ; 再由 AnimGif 插件在同一个背景窗口上叠加循环播放的 GIF。
+    ; Electron 启动后的实时进度动画仍由 Electron 启动窗口接管。
     File /oname=$PLUGINSDIR\splash.bmp "${BUILD_RESOURCES_DIR}\splash.bmp"
+    File /oname=$PLUGINSDIR\splash.gif "${BUILD_RESOURCES_DIR}\splash.gif"
     BgImage::SetBg $PLUGINSDIR\splash.bmp
     BgImage::Redraw
+
+    ; BgImage 创建的顶层窗口类名固定为 NSISBGImage，找到后把 GIF 画在它上面。
+    ; 找不到窗口时保持静态 BMP，不影响启动流程。
+    FindWindow $R1 "NSISBGImage" ""
+    StrCmp $R1 "" splash_gif_done
+    AnimGif::play /NOUNLOAD /HWND=$R1 /HALIGN=50 /VALIGN=50 /FIT=BOTH /BGCOL=0x0B0B0C "$PLUGINSDIR\splash.gif"
+  splash_gif_done:
   !endif
 FunctionEnd
 
@@ -120,6 +129,7 @@ Section
   ${StdUtils.GetAllParameters} $R0 0
 
   !ifdef SPLASH_IMAGE
+    AnimGif::stop
     BgImage::Destroy
   !endif
 
