@@ -110,7 +110,7 @@ npm run dev       # 启动并打开 DevTools
 
 **重新设置工作目录**：进入主界面后，点击左下角「工作目录」下方的「重新设置」，选择新的目录确认后同样会先进入启动页面。启动页面里会先停止旧目录的全部服务，再把内置环境解压到新目录的 `runtime/`，然后初始化配置、站点与默认探针，并重新启动服务；全部完成后才回到主界面。旧目录的数据不会被删除，可随时切回。旧目录服务较多或首次解压时可能需要几十秒。
 
-> 内置运行时随 EXE 分发，工作目录里的 `runtime/` 是它的副本。更新 EXE 后若内置环境版本变化，清单签名会失效并在下次启动时自动重新复制，配置中的可执行文件路径与 `php.ini`、`fastcgi_params`、站点 vhost 里的绝对路径也会同步重写。导入的额外 PHP 版本放在 `%APPDATA%/PHP集成开发环境/php-versions/`，不受影响。
+> 内置运行时随 EXE 分发，工作目录里的 `runtime/` 是它的副本。更新 EXE 后若内置环境版本变化，清单签名会失效并在下次启动时自动重新复制，配置中的可执行文件路径与 `php.ini`、`fastcgi_params`、站点 vhost 里的绝对路径也会同步重写。用户导入的额外 PHP 版本放在同一个工作目录的 `runtime/php/` 下，与内置版本并列；替换 `runtime/` 时会先挪出再放回，不会丢失。
 
 ## 打包单文件
 
@@ -137,7 +137,7 @@ npm run build:win
 - 删除 `dist/win-unpacked`、`dist/win-unpacked.tmp` 及历史 `*-old-*` 目录（每次打包必然重建，约 850 MB）。
 - 删除便携版运行缓存中的旧版本目录，只按修改时间保留最新一个（下次启动无需重新解压）。
 - 删除本项目调试脚本在 `%TEMP%` 下留下的 `php86-ini-test*`、`phpini-repair-*`、`phpide-*` 等临时目录。
-- **不会删除**：工作目录数据（`dist/data`）、用户导入的 PHP 版本（`%TEMP%\php-ide-versions`、`%APPDATA%\PHP集成开发环境\php-versions`）、Electron / npm 下载缓存（删掉后需重新下载，网络不稳会导致打包失败）。
+- **不会删除**：工作目录数据（`dist/data`）、用户导入的 PHP 版本（当前在工作目录 `runtime/php/`，旧版遗留的 `%TEMP%\php-ide-versions`、`%APPDATA%\PHP集成开发环境\php-versions` 也不会清理）、Electron / npm 下载缓存（删掉后需重新下载，网络不稳会导致打包失败）。
 - 目录被占用时只警告、不中断构建。也可单独执行 `npm run clean:cache` 手动清理，或加 `--dry-run` 预览清理范围。
 
 启动画面分两层，各自负责 Electron 启动前后的一段：
@@ -244,11 +244,11 @@ PHP 管理页顶部提供「官方下载」按钮（提示文字中的链接同�
 
 1. 校验 ZIP 文件头，优先用系统 PowerShell `Expand-Archive` 解压，失败时回退到 `tar.exe`；
 2. 在解压结果中查找同时含 `php.exe` 与 `php-cgi.exe` 的最浅目录，执行 `php -v` 解析真实版本号；
-3. 将目录移动到 `%APPDATA%/PHP集成开发环境/php-versions/php-<版本>-<随机码>/`（不在 `runtime/`，重新构建或更新 EXE 不会丢失）；
+3. 将目录移动到用户所选工作目录的 `runtime/php/php-<版本>-<随机码>/`，与内置 8.3 / 8.4 并列；运行时整体更新时会自动保留这些导入版本；
 4. 用压缩包自带的 `php.ini-development` 生成独立 ini，修正 `extension_dir`、`date.timezone`、`session.save_path`、`upload_tmp_dir`，并按 `ext/` 中实际存在的 DLL 启用常用扩展（mysqli、pdo_mysql、mbstring、curl、openssl、intl、gd）；旧版导入留下的 ini 会在启动或切换版本时自动修复；
 5. 以 `source: "imported"` 注册到 `<数据目录>/config/app.json` 的 `php.versions`，界面版本列表立即刷新；**不会自动切换当前激活版本**，避免打断正在运行的站点。
 
-同名/同压缩包重复导入会给出明确提示，需先删除旧版本。导入版本与内置版本一样支持「测试 / 切换 / 删除」，CLI 启动器和 PHP-CGI 会自动指向新路径；CLI 启动器会带 `-c <iniPath>`，所以 `php -m` 与探针看到的是同一套扩展。若官方包未附带 Redis DLL，扩展面板中 Redis 会显示"内置未提供"，需要手动放入与 PHP 版本/编译器匹配的 `php_redis.dll`（例如 8.6 VS18 需要专门编译的 8.6-nts-vs18 版本）。
+同名/同压缩包重复导入会给出明确提示，需先删除旧版本。旧版放在 `%APPDATA%/PHP集成开发环境/php-versions/` 或 `%TEMP%/php-ide-versions/` 的导入版本会在启动时自动迁移到工作目录 `runtime/php/`，并同步修正配置与 `extension_dir`。导入版本与内置版本一样支持「测试 / 切换 / 删除」，CLI 启动器和 PHP-CGI 会自动指向新路径；CLI 启动器会带 `-c <iniPath>`，所以 `php -m` 与探针看到的是同一套扩展。若官方包未附带 Redis DLL，扩展面板中 Redis 会显示"内置未提供"，需要手动放入与 PHP 版本/编译器匹配的 `php_redis.dll`（例如 8.6 VS18 需要专门编译的 8.6-nts-vs18 版本）。
 
 ### 增加一种内置服务
 
@@ -299,7 +299,7 @@ sh build/install-git-hooks.sh
 
 **改了代码但 EXE 没变化**：需要重新执行 `npm run build:win`。便携版缓存按内容哈希失效，重新构建后首次启动会重新解压一次。
 
-**导入的 PHP 存在哪里**：`%APPDATA%/PHP集成开发环境/php-versions/`，配置文件在 `<数据目录>/config/app.json` 的 `php.versions`（`source: "imported"`）。删除版本只会移除配置，不会删除该目录，可手动清理。
+**导入的 PHP 存在哪里**：`<工作目录>/runtime/php/php-<版本>-<随机码>/`，与内置 8.3 / 8.4 同级；配置文件在 `<工作目录>/config/app.json` 的 `php.versions`（`source: "imported"`）。删除版本只会移除配置，不会删除该目录，可手动清理。
 
 **想恢复首启向导**：删除 `%APPDATA%/PHP集成开发环境/setup.json`（不会删除数据目录）。如果只是换一个工作目录，无需删除该文件，用左下角「重新设置」即可。
 

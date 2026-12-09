@@ -46,6 +46,12 @@ function runtimeRoot(rootDir) {
   return bundledRuntimeRoot();
 }
 
+// 用户导入的 PHP 与内置版本放在同一个工作目录 runtime/php 下。
+// 这里固定指向工作目录，不回退到随 EXE 分发的只读 runtime。
+function importedPhpDir(rootDir) {
+  return path.join(rootDir, RUNTIME_DIR, 'php');
+}
+
 function bundled(rootDir, ...segments) {
   const target = path.join(runtimeRoot(rootDir), ...segments);
   return fs.existsSync(target) ? target : '';
@@ -146,6 +152,42 @@ function listRuntimeFiles(root) {
   return { files, totalBytes };
 }
 
+// 直接读取 app.json，避免 ensureStructure/readConfig 递归调用。
+function readStoredConfig(rootDir) {
+  const file = configPath(rootDir);
+  if (!fs.existsSync(file)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function moveDirectory(source, destination) {
+  ensureDir(path.dirname(destination));
+  try {
+    fs.renameSync(source, destination);
+  } catch (error) {
+    if (error.code !== 'EXDEV') throw error;
+    fs.cpSync(source, destination, { recursive: true });
+    fs.rmSync(source, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+// 找出配置中位于工作目录 runtime/php 下的导入版本，供 runtime 整体替换时保留。
+function collectImportedPhpDirs(rootDir) {
+  const phpRoot = importedPhpDir(rootDir);
+  const stored = readStoredConfig(rootDir);
+  const result = [];
+  for (const item of stored?.php?.versions || []) {
+    if (item.source !== 'imported' || !item.phpDir) continue;
+    const dir = path.resolve(item.phpDir);
+    if (!isInside(phpRoot, dir) || !fs.existsSync(dir)) continue;
+    if (!result.some((existing) => path.resolve(existing) === dir)) result.push(dir);
+  }
+  return result;
+}
+
 // 把内置环境复制到工作目录，使工作目录成为完整可迁移的开发环境。
 // 清单签名一致时直接复用；复制先写暂存目录，成功后原子替换，失败可回滚。
 async function ensureLocalRuntime(rootDir, onProgress = () => {}) {
@@ -222,19 +264,51 @@ async function ensureLocalRuntime(rootDir, onProgress = () => {}) {
     }, null, 2), 'utf8');
 
     onProgress({ phase: 'replace', percent: 99, message: '正在切换内置环境目录' });
+    // 导入的 PHP 与内置版本同在 runtime/php 下；整体替换 runtime 前先挪出来，
+    // 替换成功后再放回，避免更新内置环境时误删用户导入的版本。
+    const preserveRoot = path.join(rootDir, `.runtime-imported-php-${stamp}`);
+    const preserved = [];
     let movedOld = false;
-    if (fs.existsSync(target)) {
-      fs.renameSync(target, backup);
-      movedOld = true;
-    }
+    let switched = false;
     try {
+      for (const dir of collectImportedPhpDirs(rootDir)) {
+        const saved = path.join(preserveRoot, path.basename(dir));
+        moveDirectory(dir, saved);
+        preserved.push({ original: dir, saved });
+      }
+      if (fs.existsSync(target)) {
+        fs.renameSync(target, backup);
+        movedOld = true;
+      }
       fs.renameSync(staging, target);
+      switched = true;
+      for (const item of preserved) moveDirectory(item.saved, item.original);
+      if (fs.existsSync(preserveRoot)) {
+        fs.rmSync(preserveRoot, { recursive: true, force: true, maxRetries: 3 });
+      }
+      if (movedOld) {
+        fs.promises.rm(backup, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+      }
     } catch (error) {
-      if (movedOld && fs.existsSync(backup)) fs.renameSync(backup, target);
+      if (!switched && movedOld && fs.existsSync(backup)) fs.renameSync(backup, target);
+      // 尽量把导入版本放回原位置；仍失败的留在 preserveRoot，避免误删用户数据。
+      for (const item of preserved) {
+        if (!fs.existsSync(item.saved)) continue;
+        try {
+          moveDirectory(item.saved, item.original);
+        } catch {
+          // 保留待恢复
+        }
+      }
+      try {
+        if (!fs.existsSync(preserveRoot) || fs.readdirSync(preserveRoot).length === 0) {
+          fs.rmSync(preserveRoot, { recursive: true, force: true, maxRetries: 3 });
+        }
+      } catch {
+        // 保留待恢复
+      }
+      fs.promises.rm(staging, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
       throw error;
-    }
-    if (movedOld) {
-      fs.promises.rm(backup, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
     }
   } catch (error) {
     fs.promises.rm(staging, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
@@ -275,7 +349,8 @@ function remapConfigRuntimePaths(config, rootDir) {
   apply(config.mysql, 'dumpExecutable');
   apply(config.redis, 'executable');
   for (const version of config.php.versions || []) {
-    if (version.phpDir) continue; // 用户导入的版本不跟随内置 runtime。
+    // 导入版本也位于工作目录 runtime/php，但路径以配置中的 phpDir 为准，不跟随内置 runtime 重映射。
+    if (version.phpDir) continue;
     apply(version, 'phpPath');
     apply(version, 'phpCgiPath');
   }
@@ -485,7 +560,7 @@ function ensureRedisExtensionLine(content) {
 
 function preparePhpIni(version, rootDir) {
   const runtime = runtimeInfo(rootDir);
-  // 内置版本靠 id 推导目录；导入版本直接携带 phpDir / iniPath，避免依赖 runtime 布局。
+  // 内置版本靠 id 推导目录；导入版本也在 runtime/php 下，但路径以配置中的 phpDir 为准。
   const phpDir = version.phpDir || path.join(runtime.root, 'php', version.id.replace('php-', ''));
   const target = version.iniPath || path.join(rootDir, 'php', version.iniPathTemplate || `${version.id}.ini`);
   const extDir = path.join(phpDir, 'ext');
@@ -567,6 +642,43 @@ function refreshPhpIniPaths(rootDir) {
   });
 }
 
+// 把旧版放在 %APPDATA%/php-versions 或 %TEMP%/php-ide-versions 的导入版本
+// 迁移到工作目录 runtime/php，并同步修正配置与 php.ini 中的 extension_dir。
+function migrateImportedPhpVersions(rootDir) {
+  const stored = readStoredConfig(rootDir);
+  const versions = stored?.php?.versions;
+  if (!Array.isArray(versions)) return false;
+
+  const phpRoot = importedPhpDir(rootDir);
+  let changed = false;
+  for (const version of versions) {
+    if (version.source !== 'imported' || !version.phpDir) continue;
+    const source = path.resolve(version.phpDir);
+    if (isInside(phpRoot, source) || !fs.existsSync(source)) continue;
+
+    let name = path.basename(source);
+    let destination = path.join(phpRoot, name);
+    let serial = 2;
+    while (fs.existsSync(destination)) destination = path.join(phpRoot, `${name}-${serial++}`);
+    try {
+      moveDirectory(source, destination);
+    } catch (error) {
+      console.warn(`[php] 迁移导入版本失败：${error.message}`);
+      continue;
+    }
+
+    version.phpDir = destination;
+    version.phpPath = path.join(destination, process.platform === 'win32' ? 'php.exe' : 'php');
+    version.phpCgiPath = path.join(destination, process.platform === 'win32' ? 'php-cgi.exe' : 'php-cgi');
+    changed = true;
+  }
+
+  if (!changed) return false;
+  fs.writeFileSync(configPath(rootDir), JSON.stringify(stored, null, 2), 'utf8');
+  versions.filter((item) => item.source === 'imported').forEach((item) => preparePhpIni(item, rootDir));
+  return true;
+}
+
 function ensureStructure(rootDir) {
   const dirs = [
     rootDir,
@@ -590,6 +702,8 @@ function ensureStructure(rootDir) {
   ];
   dirs.forEach(ensureDir);
 
+  // 先迁移旧位置导入的 PHP，再按其新 phpDir 修复 ini。
+  migrateImportedPhpVersions(rootDir);
   const runtime = runtimeInfo(rootDir);
   runtime.php.forEach((version) => preparePhpIni(version, rootDir));
   // 导入版本的配置在 app.json 里，直接读文件避免 readConfig() 递归调用 ensureStructure()。
@@ -684,9 +798,11 @@ module.exports = {
   readSites,
   writeSites,
   runtimeRoot,
+  importedPhpDir,
   bundledRuntimeRoot,
   runtimeInfo,
   ensureLocalRuntime,
+  migrateImportedPhpVersions,
   remapConfigRuntimePaths,
   bundled,
   bundledExecutable

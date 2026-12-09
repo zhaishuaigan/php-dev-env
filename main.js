@@ -617,10 +617,10 @@ ipcMain.handle('php:selectArchive', async () => {
   if (result.canceled || !result.filePaths.length) return null;
   return result.filePaths[0];
 });
-// 导入的 PHP 放在用户数据目录（而非 runtime），便携版解压缓存更新时不会丢失。
+// 导入的 PHP 与内置版本一起放在用户选择的工作目录 runtime/php 下。
 ipcMain.handle('php:importArchive', async (event, payload = {}) => {
   const rootDir = requireRoot();
-  const installRoot = path.join(app.getPath('userData'), 'php-versions');
+  const installRoot = configStore.importedPhpDir(rootDir);
   return services.importPhpArchive(rootDir, payload.archivePath, installRoot, (message) => {
     if (!event.sender.isDestroyed()) event.sender.send('php:importProgress', { message });
   });

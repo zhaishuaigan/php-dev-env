@@ -1,6 +1,5 @@
 const fs = require('fs');
 const path = require('path');
-const os = require('os');
 const net = require('net');
 const { spawn } = require('child_process');
 const configStore = require('./config');
@@ -824,7 +823,7 @@ async function importPhpArchive(rootDir, archivePath, installRoot, onProgress) {
     throw new Error('文件格式不正确，请选择 PHP 官网下载的 .zip 压缩包');
   }
 
-  const baseDir = installRoot || path.join(os.tmpdir(), 'php-ide-versions');
+  const baseDir = installRoot || configStore.importedPhpDir(rootDir);
   configStore.ensureDir(baseDir);
   const tempDir = path.join(baseDir, `.import-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
 
