@@ -10,6 +10,7 @@ renderer/splash.html 接管。
 依赖 Pillow：python -m pip install pillow
 图标取 build/icon.png（透明背景），每次重绘图标后重跑本脚本即可同步。
 """
+import math
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -34,6 +35,39 @@ def font(size, bold=False):
         except Exception:
             pass
     return ImageFont.load_default()
+
+
+def rounded_spinner(size, angle, color=(150, 118, 255), thickness=4, sweep=285):
+    """超采样绘制圆角转圈指示器，避免缩小后端点尖锐。"""
+    scale = 4
+    s = size * scale
+    layer = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+
+    cx = cy = s / 2
+    radius = (size / 2 - thickness / 2) * scale
+    width = round(thickness * scale)
+    cap_r = width / 2
+    rgba = color + (255,)
+
+    d.arc(
+        [cx - radius, cy - radius, cx + radius, cy + radius],
+        start=angle,
+        end=angle + sweep,
+        fill=rgba,
+        width=width,
+    )
+    # 给圆弧两端补圆帽，视觉上是圆润的胶囊形端点而不是直角切口
+    for deg in (angle, angle + sweep):
+        rad = math.radians(deg)
+        px = cx + radius * math.cos(rad)
+        py = cy + radius * math.sin(rad)
+        d.ellipse(
+            [px - cap_r, py - cap_r, px + cap_r, py + cap_r],
+            fill=rgba,
+        )
+
+    return layer.resize((size, size), Image.LANCZOS)
 
 
 def make_frame(index):
@@ -70,15 +104,9 @@ def make_frame(index):
     gap = 10
     start_x = (W - (spinner_d + gap + text_w)) // 2
     cy = 270
-    cx = start_x + spinner_d // 2
     angle = (index * 360) // FRAME_COUNT
-    d.arc(
-        [cx - spinner_d // 2, cy - spinner_d // 2, cx + spinner_d // 2, cy + spinner_d // 2],
-        start=angle,
-        end=angle + 285,
-        fill=(150, 118, 255),
-        width=3,
-    )
+    spinner = rounded_spinner(spinner_d, angle)
+    img.paste(spinner, (start_x, cy - spinner_d // 2), spinner)
     d.text((start_x + spinner_d + gap, cy), TEXT, font=f, fill=(176, 176, 186), anchor="lm")
 
     # 进度条：GIF 只表达“正在工作”，不伪装真实解压百分比
