@@ -12,6 +12,17 @@ let booting = true;
 // 启动阶段的自动启动结果：由主进程 boot 流程产生，交给渲染进程消费一次后不再使用。
 let bootResult = null;
 
+// 单实例：只允许一个实例运行。第二个实例不重复准备 runtime / 启动服务，
+// 只通知已有实例把主界面显示到前台，然后自己直接退出。
+let secondaryLaunch = false;
+if (!app.requestSingleInstanceLock()) {
+  secondaryLaunch = true;
+  app.quit();
+}
+// 第二次启动时，已有实例可能还在启动窗口阶段，此时先记下请求，
+// 等主窗口创建后再恢复显示，避免提前创建窗口打断启动流程。
+let pendingRestore = false;
+
 function setupFile() {
   return path.join(app.getPath('userData'), 'setup.json');
 }
@@ -244,7 +255,17 @@ function destroyTray() {
   }
 }
 
+// 第二个实例启动后，Electron 会在已有实例触发 second-instance；
+// 无论主窗口已存在、隐藏到托盘，还是仍在启动阶段，都保证最终显示主界面。
+app.on('second-instance', () => {
+  if (secondaryLaunch) return;
+  if (mainWindow && !mainWindow.isDestroyed()) restoreWindow();
+  else pendingRestore = true;
+});
+
 app.whenReady().then(async () => {
+  // 第二个实例只发通知，不参与初始化与服务启动。
+  if (secondaryLaunch) return;
   const setup = readSetup();
 
   // 已有配置：先显示 Electron 启动窗口，在窗口内完成 runtime 准备与服务启动；
@@ -267,6 +288,11 @@ app.whenReady().then(async () => {
 
   createWindow();
   booting = false;
+  // 启动阶段收到过二次启动请求：主窗口已就绪，立即恢复显示。
+  if (pendingRestore) {
+    pendingRestore = false;
+    restoreWindow();
+  }
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -311,7 +337,8 @@ async function closeApplication() {
 }
 
 app.on('before-quit', (event) => {
-  if (closed) return;
+  // 第二个实例只是让位退出，不能触发停服流程，否则会把已有实例的服务停掉。
+  if (secondaryLaunch || closed) return;
   event.preventDefault();
   closeApplication();
 });
