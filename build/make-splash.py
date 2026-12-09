@@ -1,11 +1,14 @@
 """生成 NSIS 便携版首次解压期间的引导图与动画：
 
-- build/splash.bmp : electron-builder 要求的静态 BMP，同时作为 GIF 加载失败时的回退图
-- build/splash.gif : AnimGif 插件在 BgImage 背景窗口上叠加播放的循环动画
+- build/splash.bmp          : electron-builder 要求的静态 BMP（splashImage 入口）
+- build/splash-frames/fNN.bmp : BgImage 逐帧切换播放的动画帧
+- build/splash.gif          : 动画预览图（便于查看效果，NSIS 运行时不直接播放）
 
-Electron 尚未启动时 NSIS 只能显示静态位图，但内置 AnimGif 插件后可以在
-BgImage 创建的背景窗口上叠加 GIF。Electron 启动后的实时进度动画仍由
-renderer/splash.html 接管。
+背景：AnimGif 插件与 electron-builder 自带的 Unicode NSIS 3.0.4.1 不兼容，
+实测无法播放 GIF，NSIS 阶段一直只显示静态 splash.bmp。改由 BgImage 插件
+原生支持的方式——把动画拆成多张 BMP，NSIS 里循环 SetBg + Redraw + Sleep
+切换，形成真正的动画。Electron 启动后的实时进度动画仍由 renderer/splash.html
+接管。
 
 依赖 Pillow：python -m pip install pillow
 图标取 build/icon.png（透明背景），每次重绘图标后重跑本脚本即可同步。
@@ -84,7 +87,15 @@ def make_frame(index):
 
 
 def quantize_frames(frames):
-    """用统一调色板量化，避免 GIF 播放时背景颜色闪烁。"""
+    """转成索引色帧，供 GIF 保存。
+
+    AnimGif 是基于 2010 年 Juan Soulie 代码的老插件，对 delta 帧、
+    局部调色板、透明 GCE 支持很差。这里强制：
+    - 每帧一张完整画布（不做帧间差分）
+    - 统一全局调色板（避免逐帧局部调色板）
+    - 不透明、不做 dispose
+    这是老式 GIF 解码器兼容性最好的组合。
+    """
     sheet = Image.new("RGB", (W, H * len(frames)))
     for i, frame in enumerate(frames):
         sheet.paste(frame, (0, i * H))
@@ -99,7 +110,17 @@ def main():
     bmp_out = BUILD / "splash.bmp"
     frames[0].save(bmp_out, format="BMP")
 
-    # AnimGif 插件叠加播放的循环动画
+    # BgImage 逐帧切换所需的 BMP 序列（NSIS 运行时真正播放这些帧）。
+    # 用 24-bit BMP 保证与 BgImage 的 LoadImage(IMAGE_BITMAP) 完全兼容。
+    frames_dir = BUILD / "splash-frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    # 清理旧帧，避免帧数变化后残留
+    for old in frames_dir.glob("f*.bmp"):
+        old.unlink()
+    for i, frame in enumerate(frames):
+        frame.save(frames_dir / f"f{i:02d}.bmp", format="BMP")
+
+    # splash.gif 仅作为动画预览（人眼查看效果用），NSIS 运行时不播放它。
     gif_frames = quantize_frames(frames)
     gif_out = BUILD / "splash.gif"
     gif_frames[0].save(
@@ -109,11 +130,16 @@ def main():
         append_images=gif_frames[1:],
         duration=GIF_DURATION_MS,
         loop=0,
-        optimize=True,
+        optimize=False,
         disposal=2,
+        include_color_table=True,
+        interlace=False,
     )
 
-    print(f"generated {bmp_out} and {gif_out} ({FRAME_COUNT} frames)")
+    print(
+        f"generated {bmp_out}, {gif_out} and "
+        f"{frames_dir} ({FRAME_COUNT} frames)"
+    )
 
 
 if __name__ == "__main__":

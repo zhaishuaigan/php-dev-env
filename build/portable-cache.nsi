@@ -15,24 +15,61 @@ Function .onInit
   !insertmacro check64BitAndSetRegView
 FunctionEnd
 
+; 把一帧 BMP 画到 BgImage 背景窗口并停留一帧时间。
+; n 为两位帧号（00~15），帧文件在 .onGUIInit 阶段已复制到 $PLUGINSDIR\frames。
+!macro SPLASH_FRAME n
+  BgImage::SetBg "$PLUGINSDIR\frames\f${n}.bmp"
+  BgImage::Redraw
+  Sleep 90
+!macroend
+
+; 播放一轮完整动画（16 帧）。使用 BgImage 原生 SetBg 切换，
+; 不依赖 AnimGif 插件（它与 Unicode NSIS 不兼容，实测无法播放 GIF）。
+Function PlaySplashAnimation
+  !insertmacro SPLASH_FRAME 00
+  !insertmacro SPLASH_FRAME 01
+  !insertmacro SPLASH_FRAME 02
+  !insertmacro SPLASH_FRAME 03
+  !insertmacro SPLASH_FRAME 04
+  !insertmacro SPLASH_FRAME 05
+  !insertmacro SPLASH_FRAME 06
+  !insertmacro SPLASH_FRAME 07
+  !insertmacro SPLASH_FRAME 08
+  !insertmacro SPLASH_FRAME 09
+  !insertmacro SPLASH_FRAME 10
+  !insertmacro SPLASH_FRAME 11
+  !insertmacro SPLASH_FRAME 12
+  !insertmacro SPLASH_FRAME 13
+  !insertmacro SPLASH_FRAME 14
+  !insertmacro SPLASH_FRAME 15
+FunctionEnd
+
 Function .onGUIInit
   InitPluginsDir
 
   !ifdef SPLASH_IMAGE
-    ; 首次解压期间的引导图：BgImage 先铺静态 BMP（也作为 GIF 加载失败时的回退），
-    ; 再由 AnimGif 插件在同一个背景窗口上叠加循环播放的 GIF。
-    ; Electron 启动后的实时进度动画仍由 Electron 启动窗口接管。
+    ; 静态首帧：electron-builder 的 splashImage 入口，同时作为动画帧的兜底。
     File /oname=$PLUGINSDIR\splash.bmp "${BUILD_RESOURCES_DIR}\splash.bmp"
-    File /oname=$PLUGINSDIR\splash.gif "${BUILD_RESOURCES_DIR}\splash.gif"
+    ; 动画帧：由 make-splash.py 生成，BgImage 逐帧切换形成动画。
+    CreateDirectory "$PLUGINSDIR\frames"
+    File /oname=$PLUGINSDIR\frames\f00.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f00.bmp"
+    File /oname=$PLUGINSDIR\frames\f01.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f01.bmp"
+    File /oname=$PLUGINSDIR\frames\f02.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f02.bmp"
+    File /oname=$PLUGINSDIR\frames\f03.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f03.bmp"
+    File /oname=$PLUGINSDIR\frames\f04.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f04.bmp"
+    File /oname=$PLUGINSDIR\frames\f05.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f05.bmp"
+    File /oname=$PLUGINSDIR\frames\f06.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f06.bmp"
+    File /oname=$PLUGINSDIR\frames\f07.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f07.bmp"
+    File /oname=$PLUGINSDIR\frames\f08.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f08.bmp"
+    File /oname=$PLUGINSDIR\frames\f09.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f09.bmp"
+    File /oname=$PLUGINSDIR\frames\f10.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f10.bmp"
+    File /oname=$PLUGINSDIR\frames\f11.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f11.bmp"
+    File /oname=$PLUGINSDIR\frames\f12.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f12.bmp"
+    File /oname=$PLUGINSDIR\frames\f13.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f13.bmp"
+    File /oname=$PLUGINSDIR\frames\f14.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f14.bmp"
+    File /oname=$PLUGINSDIR\frames\f15.bmp "${BUILD_RESOURCES_DIR}\splash-frames\f15.bmp"
     BgImage::SetBg $PLUGINSDIR\splash.bmp
     BgImage::Redraw
-
-    ; BgImage 创建的顶层窗口类名固定为 NSISBGImage，找到后把 GIF 画在它上面。
-    ; 找不到窗口时保持静态 BMP，不影响启动流程。
-    FindWindow $R1 "NSISBGImage" ""
-    StrCmp $R1 "" splash_gif_done
-    AnimGif::play /NOUNLOAD /HWND=$R1 /HALIGN=50 /VALIGN=50 /FIT=BOTH /BGCOL=0x0B0B0C "$PLUGINSDIR\splash.gif"
-  splash_gif_done:
   !endif
 FunctionEnd
 
@@ -60,6 +97,16 @@ Section
   !endif
 
   cache_invalid:
+    ; 首次解压前播放启动动画（约 2 轮 / 2.9 秒），让用户看到进度条在动而不是卡死。
+    ; 缓存命中时直接跳到 cache_valid，不播放动画，不影响二次启动速度。
+    !ifdef SPLASH_IMAGE
+      Call PlaySplashAnimation
+      Call PlaySplashAnimation
+      ; 动画播完后回到首帧（空进度条），表示仍在初始化，避免停在高亮末端像已完成。
+      BgImage::SetBg "$PLUGINSDIR\frames\f00.bmp"
+      BgImage::Redraw
+    !endif
+
     ; 清理旧版本缓存目录（仍被旧实例占用的会删不掉，忽略即可，下次再清）。
     !ifdef UNPACK_DIR_NAME
       CreateDirectory "$R5"
@@ -129,7 +176,6 @@ Section
   ${StdUtils.GetAllParameters} $R0 0
 
   !ifdef SPLASH_IMAGE
-    AnimGif::stop
     BgImage::Destroy
   !endif
 
