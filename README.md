@@ -222,7 +222,7 @@ npm run build:win
 PHP 管理页的"常用扩展"通过 `php:listExtensions` / `php:setExtension` 操作当前激活版本的 `php.ini`：
 
 - 启用写入 `extension=xxx`，禁用改为 `;extension=xxx`；OPcache 使用 `zend_extension=opcache`。重复配置只会保留第一条生效。
-- 只有内置 PHP 的 `ext/` 目录中存在对应 DLL 时开关才可点击；Redis 扩展已内置（6.3.0，8.3/8.4 各一份）并在初始化时默认启用，若未放置 DLL 则显示"内置未提供"。
+- 只要当前版本的 `ext/` 目录中存在对应 DLL，开关就可点击（内置与导入版本一致）；Redis 扩展已内置（6.3.0，8.3/8.4 各一份）并在初始化时默认启用，若未放置 DLL 则显示"内置未提供"。
 - 修改后如果 PHP-CGI 正在运行，会自动重启使配置立即生效；同时刷新下方 php.ini 编辑器内容。
 
 ### PHP 官方下载与压缩包导入
@@ -234,10 +234,10 @@ PHP 管理页顶部提供「官方下载」按钮（提示文字中的链接同�
 1. 校验 ZIP 文件头，优先用系统 PowerShell `Expand-Archive` 解压，失败时回退到 `tar.exe`；
 2. 在解压结果中查找同时含 `php.exe` 与 `php-cgi.exe` 的最浅目录，执行 `php -v` 解析真实版本号；
 3. 将目录移动到 `%APPDATA%/PHP集成开发环境/php-versions/php-<版本>-<随机码>/`（不在 `runtime/`，重新构建或更新 EXE 不会丢失）；
-4. 用压缩包自带的 `php.ini-development` 生成独立 ini，修正 `extension_dir`、`date.timezone`、`session.save_path`、`upload_tmp_dir`，并默认启用常用扩展；
+4. 用压缩包自带的 `php.ini-development` 生成独立 ini，修正 `extension_dir`、`date.timezone`、`session.save_path`、`upload_tmp_dir`，并按 `ext/` 中实际存在的 DLL 启用常用扩展（mysqli、pdo_mysql、mbstring、curl、openssl、intl、gd）；旧版导入留下的 ini 会在启动或切换版本时自动修复；
 5. 以 `source: "imported"` 注册到 `<数据目录>/config/app.json` 的 `php.versions`，界面版本列表立即刷新；**不会自动切换当前激活版本**，避免打断正在运行的站点。
 
-同名/同压缩包重复导入会给出明确提示，需先删除旧版本。导入版本与内置版本一样支持「测试 / 切换 / 删除」，CLI 启动器和 PHP-CGI 会自动指向新路径。若官方包未附带 Redis DLL，扩展面板中 Redis 会显示"内置未提供"，需要手动放入匹配的 `php_redis.dll`。
+同名/同压缩包重复导入会给出明确提示，需先删除旧版本。导入版本与内置版本一样支持「测试 / 切换 / 删除」，CLI 启动器和 PHP-CGI 会自动指向新路径；CLI 启动器会带 `-c <iniPath>`，所以 `php -m` 与探针看到的是同一套扩展。若官方包未附带 Redis DLL，扩展面板中 Redis 会显示"内置未提供"，需要手动放入与 PHP 版本/编译器匹配的 `php_redis.dll`（例如 8.6 VS18 需要专门编译的 8.6-nts-vs18 版本）。
 
 ### 增加一种内置服务
 

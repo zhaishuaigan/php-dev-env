@@ -429,10 +429,50 @@ default-character-set=utf8mb4
   fs.writeFileSync(path.join(rootDir, 'mysql', 'my.ini'), content, 'utf8');
 }
 
-function ensureRedisExtensionLine(content) {
-  if (/^\s*;?\s*(?:zend_)?extension\s*=\s*["']?(?:php_)?redis(?:\.dll)?["']?\s*(?:;.*)?$/im.test(content)) {
-    return content;
+const PHP_INI_MARKER = '; php-ide-managed = 1';
+// 探针页面检查的常用扩展；生成/修复 ini 时按 ext 目录里实际存在的 dll 启用。
+const PHP_PROBE_EXTENSIONS = ['mysqli', 'pdo_mysql', 'mbstring', 'curl', 'openssl', 'intl', 'gd'];
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// 保证 extension_dir 是一条生效的绝对路径，而不是模板里的 ";extension_dir = ext"。
+function ensureExtensionDir(content, phpDir) {
+  const expected = toUnixPath(path.join(phpDir, 'ext'));
+  const active = new RegExp(`^[ \\t]*extension_dir[ \\t]*=[ \\t]*["']?${escapeRegExp(expected)}["']?[ \\t]*(?:;.*)?$`, 'm');
+  if (active.test(content)) return content;
+  const directive = new RegExp(`^[ \\t]*;?[ \\t]*extension_dir[ \\t]*=.*$`, 'm');
+  if (directive.test(content)) return content.replace(directive, `extension_dir = "${expected}"`);
+  return `extension_dir = "${expected}"\n${content}`;
+}
+
+// 若扩展行只有注释形式，则取消注释；完全没有则插到最后一条 extension 之后。
+function enableExtensionLine(content, name) {
+  const active = new RegExp(`^[ \\t]*(?:zend_)?extension[ \\t]*=[ \\t]*["']?(?:php_)?${escapeRegExp(name)}(?:\\.dll)?["']?[ \\t]*(?:;.*)?$`, 'im');
+  const commented = new RegExp(`^([ \\t]*);[ \\t]*(?:zend_)?extension[ \\t]*=[ \\t]*["']?(?:php_)?${escapeRegExp(name)}(?:\\.dll)?["']?[ \\t]*(?:;.*)?$`, 'im');
+  if (active.test(content)) return content;
+  const lines = content.split('\n');
+  let lastExtension = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^[ \t]*;?[ \t]*(?:zend_)?extension[ \t]*=/.test(lines[i])) lastExtension = i;
   }
+  for (let i = 0; i < lines.length; i += 1) {
+    if (commented.test(lines[i])) {
+      lines[i] = lines[i].replace(/^([ \t]*);[ \t]*/, '$1');
+      return lines.join('\n');
+    }
+  }
+  lines.splice(lastExtension + 1, 0, `extension=${name}`);
+  return lines.join('\n');
+}
+
+function ensureRedisExtensionLine(content) {
+  // 只认生效的配置行；";extension=redis" 不算已启用。
+  const active = /^[ \t]*(?:zend_)?extension[ \t]*=[ \t]*["']?(?:php_)?redis(?:\.dll)?["']?[ \t]*(?:;.*)?$/im;
+  if (active.test(content)) return content;
+  const commented = /^([ \t]*);[ \t]*(?:zend_)?extension[ \t]*=[ \t]*["']?(?:php_)?redis(?:\.dll)?["']?[ \t]*(?:;.*)?$/im;
+  if (commented.test(content)) return content.replace(commented, '$1extension=redis');
   const lines = content.split(/\r?\n/);
   const newline = content.includes('\r\n') ? '\r\n' : '\n';
   let insertAt = -1;
@@ -448,31 +488,62 @@ function preparePhpIni(version, rootDir) {
   // 内置版本靠 id 推导目录；导入版本直接携带 phpDir / iniPath，避免依赖 runtime 布局。
   const phpDir = version.phpDir || path.join(runtime.root, 'php', version.id.replace('php-', ''));
   const target = version.iniPath || path.join(rootDir, 'php', version.iniPathTemplate || `${version.id}.ini`);
-  const hasRedisDll = fs.existsSync(path.join(phpDir, 'ext', 'php_redis.dll'));
+  const extDir = path.join(phpDir, 'ext');
+  const hasRedisDll = fs.existsSync(path.join(extDir, 'php_redis.dll'));
+  const tempPath = toUnixPath(path.join(rootDir, 'php', 'temp'));
+  ensureDir(path.dirname(target));
 
-  if (fs.existsSync(target)) {
-    // 已存在的 ini：仅在完全没有 redis 配置行时补一次，尊重用户手动启停的状态。
-    if (!hasRedisDll) return;
-    const content = fs.readFileSync(target, 'utf8');
-    const updated = ensureRedisExtensionLine(content);
-    if (updated !== content) fs.writeFileSync(target, updated, 'utf8');
+  if (!fs.existsSync(target)) {
+    const source = path.join(phpDir, 'php.ini-development');
+    if (!fs.existsSync(source)) return;
+    const raw = fs.readFileSync(source, 'utf8');
+    const newline = raw.includes('\r\n') ? '\r\n' : '\n';
+    // 先统一成 LF：\s 会跨行匹配，CRLF 模板下直接用 \s* 会把上一行注释吞进来。
+    let content = `${PHP_INI_MARKER}\n${raw.replace(/\r\n/g, '\n')}`;
+    content = ensureExtensionDir(content, phpDir);
+    PHP_PROBE_EXTENSIONS.forEach((name) => {
+      if (fs.existsSync(path.join(extDir, `php_${name}.dll`))) content = enableExtensionLine(content, name);
+    });
+    content = content.replace(/^[ \t]*;?[ \t]*date\.timezone[ \t]*=.*$/m, 'date.timezone = Asia/Shanghai');
+    content = content.replace(/^[ \t]*;?[ \t]*session\.save_path[ \t]*=.*$/m, `session.save_path = "${tempPath}"`);
+    content = content.replace(/^[ \t]*;?[ \t]*upload_tmp_dir[ \t]*=.*$/m, `upload_tmp_dir = "${tempPath}"`);
+    if (hasRedisDll) content = ensureRedisExtensionLine(content);
+    fs.writeFileSync(target, content.replace(/\n/g, newline), 'utf8');
     return;
   }
 
-  const source = path.join(phpDir, 'php.ini-development');
-  if (!fs.existsSync(source)) return;
-  const raw = fs.readFileSync(source, 'utf8');
+  // 已存在的 ini：修复错误的 extension_dir；旧版本生成的 ini 没有标记时补齐常用扩展。
+  // 一旦写入标记，用户之后手动关闭的扩展不会被再次自动打开。
+  const raw = fs.readFileSync(target, 'utf8');
   const newline = raw.includes('\r\n') ? '\r\n' : '\n';
-  // 先统一成 LF：\s 会跨行匹配，CRLF 模板下直接用 \s* 会把上一行注释吞进来。
   let content = raw.replace(/\r\n/g, '\n');
-  content = content.replace(/^[ \t]*;?[ \t]*extension_dir[ \t]*=.*$/m, `extension_dir = "${toUnixPath(path.join(phpDir, 'ext'))}"`);
-  // 只匹配行首紧邻分号的标准配置行，避免把说明文档里的 ";   extension=mysqli" 也启用造成重复加载。
-  content = content.replace(/^;extension=(mysqli|pdo_mysql|mbstring|curl|openssl|intl)\b/gm, 'extension=$1');
-  content = content.replace(/^[ \t]*;?[ \t]*date\.timezone[ \t]*=.*$/m, 'date.timezone = Asia/Shanghai');
-  content = content.replace(/^[ \t]*;?[ \t]*session\.save_path[ \t]*=.*$/m, `session.save_path = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);
-  content = content.replace(/^[ \t]*;?[ \t]*upload_tmp_dir[ \t]*=.*$/m, `upload_tmp_dir = "${toUnixPath(path.join(rootDir, 'php', 'temp'))}"`);
-  if (hasRedisDll) content = ensureRedisExtensionLine(content);
-  fs.writeFileSync(target, content.replace(/\n/g, newline), 'utf8');
+  let changed = false;
+
+  const withDir = ensureExtensionDir(content, phpDir);
+  if (withDir !== content) {
+    content = withDir;
+    changed = true;
+  }
+  if (!content.includes(PHP_INI_MARKER)) {
+    PHP_PROBE_EXTENSIONS.forEach((name) => {
+      if (!fs.existsSync(path.join(extDir, `php_${name}.dll`))) return;
+      const next = enableExtensionLine(content, name);
+      if (next !== content) {
+        content = next;
+        changed = true;
+      }
+    });
+    content = `${PHP_INI_MARKER}\n${content}`;
+    changed = true;
+  }
+  if (hasRedisDll) {
+    const withRedis = ensureRedisExtensionLine(content);
+    if (withRedis !== content) {
+      content = withRedis;
+      changed = true;
+    }
+  }
+  if (changed) fs.writeFileSync(target, content.replace(/\n/g, newline), 'utf8');
 }
 
 // runtime 目录整体搬迁后，刷新已有 php.ini 中指向旧位置的路径。
@@ -521,6 +592,18 @@ function ensureStructure(rootDir) {
 
   const runtime = runtimeInfo(rootDir);
   runtime.php.forEach((version) => preparePhpIni(version, rootDir));
+  // 导入版本的配置在 app.json 里，直接读文件避免 readConfig() 递归调用 ensureStructure()。
+  // 这里会修复旧版本生成的 ini（例如 extension_dir 仍指向旧目录、扩展行仍是注释）。
+  try {
+    const cfgPath = configPath(rootDir);
+    if (fs.existsSync(cfgPath)) {
+      const stored = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      (stored.php?.versions || []).filter((item) => item.source === 'imported')
+        .forEach((item) => preparePhpIni(item, rootDir));
+    }
+  } catch {
+    // 配置暂时不可读时忽略，下次启动再修复。
+  }
   if (!fs.existsSync(path.join(rootDir, 'nginx', 'nginx.conf'))) writeNginxConf(rootDir);
   if (!fs.existsSync(path.join(rootDir, 'redis', 'redis.conf'))) writeRedisConf(rootDir);
   if (!fs.existsSync(path.join(rootDir, 'mysql', 'my.ini'))) writeMysqlConf(rootDir);

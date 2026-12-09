@@ -689,12 +689,14 @@ function writePhpLauncher(rootDir, version) {
   const binDir = path.join(rootDir, 'php', 'bin');
   configStore.ensureDir(binDir);
   const phpPath = version.phpPath;
+  // CLI 也必须使用界面生成的 ini，否则 php -m 会显示所有扩展都未启用。
+  const iniArg = version.iniPath ? ` -c "${version.iniPath}"` : '';
   if (process.platform === 'win32') {
-    const batch = `@echo off\r\n"${phpPath}" %*\r\n`;
+    const batch = `@echo off\r\n"${phpPath}"${iniArg} %*\r\n`;
     fs.writeFileSync(path.join(binDir, 'php.bat'), batch, 'utf8');
     fs.writeFileSync(path.join(binDir, 'php.cmd'), batch, 'utf8');
   } else {
-    const script = `#!/bin/sh\nexec "${phpPath}" "$@"\n`;
+    const script = `#!/bin/sh\nexec "${phpPath}"${iniArg} "$@"\n`;
     const file = path.join(binDir, 'php');
     fs.writeFileSync(file, script, 'utf8');
     fs.chmodSync(file, 0o755);
@@ -932,6 +934,8 @@ async function setPhpVersion(rootDir, id) {
   if (!version) throw new Error('PHP 版本不存在');
   config.php.activeVersionId = id;
   configStore.writeConfig(rootDir, config);
+  // 切换到导入版本时再做一次 ini 自愈，修复旧版本导入时可能留下的注释扩展 / 错误 extension_dir。
+  configStore.preparePhpIni(version, rootDir);
   const binDir = writePhpLauncher(rootDir, version);
   // 先写配置再重启：startService() 会按新的 activeVersionId 选择 php-cgi.exe。
   const restart = await restartPhpServiceIfRunning(rootDir);
