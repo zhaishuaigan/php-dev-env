@@ -35,6 +35,9 @@ function buildSignature() {
     'renderer/index.html',
     'renderer/app.js',
     'renderer/styles.css',
+    'renderer/splash.html',
+    'renderer/splash-renderer.js',
+    'renderer/splash-preload.js',
     'main/config.js',
     'main/services.js'
   ];

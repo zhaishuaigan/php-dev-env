@@ -5,7 +5,12 @@ const configStore = require('./main/config');
 const services = require('./main/services');
 
 let mainWindow = null;
+let splashWindow = null;
 let tray = null;
+// 启动窗口关闭到主窗口创建之间不算"所有窗口关闭"，避免误触发退出。
+let booting = true;
+// 启动阶段的自动启动结果：由主进程 boot 流程产生，交给渲染进程消费一次后不再使用。
+let bootResult = null;
 
 function setupFile() {
   return path.join(app.getPath('userData'), 'setup.json');
@@ -39,10 +44,13 @@ function requireRoot() {
 
 // 首次使用某个工作目录时，把随 exe 分发的内置环境解压到该目录；
 // 进度事件发给渲染进程（启动阶段可能没有监听者，忽略即可）。
-async function prepareRuntime(rootDir, event) {
+async function prepareRuntime(rootDir, report) {
   return configStore.ensureLocalRuntime(rootDir, (progress) => {
-    if (event && !event.sender.isDestroyed()) {
-      event.sender.send('app:runtimeProgress', progress);
+    if (typeof report === 'function') {
+      report(progress);
+    } else if (report && !report.sender.isDestroyed()) {
+      // 兼容首启向导 / 切换目录：进度发给主窗口渲染进程。
+      report.sender.send('app:runtimeProgress', progress);
     }
   });
 }
@@ -52,6 +60,106 @@ function refreshGeneratedFiles(rootDir) {
   configStore.writeNginxConf(rootDir);
   configStore.refreshPhpIniPaths(rootDir);
   services.regenerateVhosts(rootDir);
+}
+
+/* ------------------------------ Electron 启动窗口 ------------------------------ */
+
+// 无边框、置顶、不可操作的启动窗口：主进程在准备 runtime / 启动服务期间显示，
+// 全部就绪后关闭并由主窗口接管。进度通过 splash:progress 实时推送。
+let splashOpenedAt = 0;
+let splashLastPayload = null;
+
+function createSplashWindow() {
+  splashOpenedAt = Date.now();
+  splashLastPayload = null;
+  splashWindow = new BrowserWindow({
+    width: 520,
+    height: 400,
+    frame: false,
+    resizable: false,
+    movable: false,
+    center: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    show: false,
+    backgroundColor: '#100e18',
+    webPreferences: {
+      preload: path.join(__dirname, 'renderer', 'splash-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false
+    }
+  });
+  splashWindow.loadFile(path.join(__dirname, 'renderer', 'splash.html'));
+  splashWindow.once('ready-to-show', () => {
+    if (splashWindow && !splashWindow.isDestroyed()) splashWindow.show();
+    // 页面就绪时补发最近一次进度，避免启动过程中的首帧消息在加载完成前丢失。
+    if (splashLastPayload) sendSplash(splashLastPayload);
+  });
+  splashWindow.on('closed', () => {
+    splashWindow = null;
+  });
+}
+
+function sendSplash(payload) {
+  splashLastPayload = payload;
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.webContents.send('splash:progress', payload);
+  }
+}
+
+function closeSplashWindow() {
+  if (splashWindow && !splashWindow.isDestroyed()) splashWindow.close();
+}
+
+// 启动画面至少停留 ~700ms，避免进度瞬间完成时出现闪烁。
+async function waitSplashMinimum() {
+  const elapsed = Date.now() - splashOpenedAt;
+  if (elapsed < 700) await new Promise((resolve) => setTimeout(resolve, 700 - elapsed));
+}
+
+// 把服务的启动状态映射为一段平滑推进的百分比（55% ~ 98%）。
+function serviceBootPercent(states) {
+  const weights = { already: 1, started: 1, failed: 1, starting: 0.5, pending: 0 };
+  const names = ['php', 'nginx', 'mysql', 'redis'];
+  const total = names.reduce((sum, name) => sum + (weights[states[name]] || 0), 0);
+  return 55 + Math.round((total / names.length) * 43);
+}
+
+// 启动阶段依次完成：runtime 准备 -> 默认站点 -> 服务自启，进度实时推给启动窗口。
+// 返回自动启动结果，供渲染进程进入应用时直接渲染最终状态（避免重复显示遮罩）。
+async function runBootSequence(rootDir) {
+  sendSplash({ phase: 'init', percent: 4, message: '正在检查运行环境…' });
+  const result = await prepareRuntime(rootDir, (progress) => {
+    if (progress.phase === 'copy' || progress.phase === 'replace') {
+      sendSplash({
+        phase: 'runtime',
+        percent: 6 + Math.round(progress.percent * 0.48),
+        message: progress.message,
+        detail: progress.copiedBytes
+          ? `${Math.round(progress.copiedBytes / 1048576)} / ${Math.round(progress.totalBytes / 1048576)} MB`
+          : ''
+      });
+    }
+  });
+  if (result.copied) refreshGeneratedFiles(rootDir);
+  services.ensureDefaultSite(rootDir);
+
+  sendSplash({ phase: 'services', percent: 55, message: '正在启动服务…', services: {} });
+  const timer = setInterval(() => {
+    const status = services.getAutoStartStatus();
+    sendSplash({
+      phase: 'services',
+      percent: serviceBootPercent(status.services),
+      message: '正在启动服务…',
+      services: status.services
+    });
+  }, 160);
+  try {
+    return await services.autoStartAll(rootDir);
+  } finally {
+    clearInterval(timer);
+  }
 }
 
 function createWindow() {
@@ -137,26 +245,35 @@ function destroyTray() {
 }
 
 app.whenReady().then(async () => {
-  createWindow();
-  // 已有配置时补齐内置环境与默认探针站点，再拉起服务；runtime 首次安装可能较慢，避免服务指向旧路径。
   const setup = readSetup();
+
+  // 已有配置：先显示 Electron 启动窗口，在窗口内完成 runtime 准备与服务启动；
+  // 首次使用（无配置）无需解压，直接显示主窗口走初始化向导。
   if (setup) {
+    createSplashWindow();
     try {
-      const result = await prepareRuntime(setup.rootDir);
-      if (result.copied) refreshGeneratedFiles(setup.rootDir);
-      services.ensureDefaultSite(setup.rootDir);
+      bootResult = await runBootSequence(setup.rootDir);
     } catch (error) {
-      console.warn('[runtime]', error.message);
+      console.warn('[boot]', error.message);
+      bootResult = { skipped: true, results: [], error: error.message };
+      sendSplash({ phase: 'services', percent: 98, message: '启动遇到问题，正在进入应用…' });
     }
-    services.autoStartAll(setup.rootDir).catch(() => {});
+    sendSplash({ phase: 'done', percent: 100, message: '准备就绪，正在进入…' });
+    // 让完成态短暂可见，避免进度条一闪而过。
+    await waitSplashMinimum();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    closeSplashWindow();
   }
+
+  createWindow();
+  booting = false;
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin' && !booting) app.quit();
 });
 
 // 统一关闭流程：先逐个停止所有内置服务，等全部停止后再关闭窗口退出。
@@ -208,7 +325,9 @@ ipcMain.handle('app:getBootstrap', async () => {
     initialized: Boolean(setup),
     rootDir: setup?.rootDir || '',
     defaultDir: path.join(baseDir, 'data'),
-    windowMaximized: Boolean(mainWindow?.isMaximized())
+    windowMaximized: Boolean(mainWindow?.isMaximized()),
+    // 启动阶段自动启动的结果（主进程启动窗口已完成）；渲染端消费一次后清空，避免重复显示遮罩。
+    bootResult: bootResult
   };
 });
 

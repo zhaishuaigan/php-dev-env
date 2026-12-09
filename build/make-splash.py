@@ -1,7 +1,7 @@
-"""生成 NSIS 便携版启动画面的多帧动画 BMP。
+"""生成 NSIS 便携版首次解压期间的静态引导图 build/splash.bmp。
 
-- build/splash.bmp                   第 1 帧（electron-builder 的 splashImage 引用）
-- build/splash-frames/frame-NN.bmp   全部帧（由 portable-cache.nsi 嵌入安装包）
+Electron 尚未启动时 NSIS 只能显示静态 BMP，因此这里只生成一张引导图；
+真正的启动动画由 Electron 启动窗口（renderer/splash.html）接管。
 
 依赖 Pillow：python -m pip install pillow
 图标取 build/icon.png（透明背景），每次重绘图标后重跑本脚本即可同步。
@@ -12,24 +12,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
-FRAMES_DIR = BUILD / "splash-frames"
 
 W, H = 640, 400
-
-# (进度百分比, 状态文字) —— 与 portable-cache.nsi 的解压阶段一一对应
-FRAMES = [
-    (5, "正在初始化，请稍候..."),
-    (12, "正在解压程序主体..."),
-    (20, "正在解压界面资源..."),
-    (28, "正在解压运行库..."),
-    (36, "正在解压 Web 服务器..."),
-    (46, "正在解压缓存服务..."),
-    (56, "正在解压 PHP 8.3..."),
-    (66, "正在解压 PHP 8.4..."),
-    (78, "正在解压数据库..."),
-    (90, "正在解压数据库程序文件..."),
-    (100, "正在启动应用..."),
-]
+TEXT = "正在初始化，请稍候..."
 
 
 def font(size, bold=False):
@@ -45,7 +30,7 @@ def font(size, bold=False):
     return ImageFont.load_default()
 
 
-def make_frame(progress, text, index):
+def main():
     img = Image.new("RGB", (W, H), (11, 11, 12))
     d = ImageDraw.Draw(img)
 
@@ -73,53 +58,36 @@ def make_frame(progress, text, index):
 
     # 旋转指示器 + 状态文字（整体水平居中）
     f = font(15)
-    bbox = d.textbbox((0, 0), text, font=f)
+    bbox = d.textbbox((0, 0), TEXT, font=f)
     text_w = bbox[2] - bbox[0]
     spinner_d = 18
     gap = 10
     start_x = (W - (spinner_d + gap + text_w)) // 2
     cy = 270
     cx = start_x + spinner_d // 2
-    angle = (index * 50) % 360
     d.arc(
         [cx - spinner_d // 2, cy - spinner_d // 2, cx + spinner_d // 2, cy + spinner_d // 2],
-        start=angle,
-        end=angle + 285,
+        start=20,
+        end=305,
         fill=(150, 118, 255),
         width=3,
     )
-    d.text((start_x + spinner_d + gap, cy), text, font=f, fill=(176, 176, 186), anchor="lm")
+    d.text((start_x + spinner_d + gap, cy), TEXT, font=f, fill=(176, 176, 186), anchor="lm")
 
-    # 进度条
+    # 进度条（静态引导图只做视觉占位，不给具体百分比）
     bar_x, bar_y, bar_w, bar_h = 120, 330, 400, 6
     d.rounded_rectangle(
         [bar_x, bar_y, bar_x + bar_w, bar_y + bar_h], radius=3, fill=(44, 44, 49)
     )
-    filled = int(bar_w * progress / 100)
-    if filled > 0:
-        d.rounded_rectangle(
-            [bar_x, bar_y, bar_x + filled, bar_y + bar_h], radius=3, fill=(124, 92, 240)
-        )
-    d.text(
-        (bar_x + bar_w + 14, bar_y + bar_h // 2),
-        f"{progress}%",
-        font=font(12),
-        fill=(140, 140, 150),
-        anchor="lm",
+    d.rounded_rectangle(
+        [bar_x, bar_y, bar_x + int(bar_w * 0.12), bar_y + bar_h],
+        radius=3,
+        fill=(124, 92, 240),
     )
 
-    return img
-
-
-def main():
-    FRAMES_DIR.mkdir(parents=True, exist_ok=True)
-    for i, (progress, text) in enumerate(FRAMES, 1):
-        img = make_frame(progress, text, i)
-        out = FRAMES_DIR / f"frame-{i:02d}.bmp"
-        img.save(out, format="BMP")
-        if i == 1:
-            img.save(BUILD / "splash.bmp", format="BMP")
-    print(f"generated {len(FRAMES)} frames -> {FRAMES_DIR}")
+    out = BUILD / "splash.bmp"
+    img.save(out, format="BMP")
+    print(f"generated {out}")
 
 
 if __name__ == "__main__":

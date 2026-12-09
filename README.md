@@ -122,7 +122,7 @@ npm run build:win
 构建脚本说明：
 
 - `prebuild:win` → `build/patch-portable.js`：临时替换 electron-builder 的 portable NSIS 模板。
-- `build:win`：electron-builder 打包，`extraResources` 会把整个 `runtime/` 打进 EXE；图标取 `build/icon.ico`，启动画面取 `build/splash.bmp`（多帧动画见下）。
+- `build:win`：electron-builder 打包，`extraResources` 会把整个 `runtime/` 打进 EXE；图标取 `build/icon.ico`，首次解压引导图取 `build/splash.bmp`（启动动画见下）。
 - `postbuild:win` → `build/patch-portable.js restore`：恢复 node_modules 中的原始模板。
 
 默认 portable 模板每次启动都会删除缓存并重新解压 494 MB 运行时。本项目改用 `build/portable-cache.nsi` 实现真正的缓存复用：
@@ -131,7 +131,12 @@ npm run build:win
 - 缓存标记：`cache-version.txt`，内容是源码 + 运行时内容哈希；任何改动都会使缓存失效并重新解压。
 - 需要强制重新解压时，删除上述目录即可。
 
-首次解压约 500 MB，为避免看起来像卡死，启动画面采用多帧动画：`build/make-splash.py` 生成 11 帧（`build/splash-frames/frame-01.bmp` ~ `frame-11.bmp`，含进度条与阶段文字），`portable-cache.nsi` 把解压拆成 10 个阶段，每阶段用 `BgImage::SetBg` 切换一帧，从「正在初始化 5%」逐步推进到「正在启动应用 100%」。重绘图标后只需运行 `python build/make-splash.py` 即可同步刷新全部帧。
+启动画面分两层，各自负责 Electron 启动前后的一段：
+
+1. **NSIS 静态引导图**（Electron 尚未运行时）：首次解压约 500 MB 期间显示 `build/splash.bmp` 单帧静态图，避免黑屏。由 `build/make-splash.py` 生成，重绘图标后运行 `python build/make-splash.py` 同步刷新。
+2. **Electron 启动窗口**（应用起来后）：主进程在 `app.whenReady()` 先创建无边框启动窗口（`renderer/splash.html`），把内置环境复制进度、逐服务启动状态实时推给它，显示旋转指示器、平滑进度条和四服务状态列表；全部就绪后关闭窗口并显示主界面。启动阶段完成的自动启动结果通过 `app:getBootstrap` 交给渲染进程直接渲染，避免重复显示启动遮罩。
+
+首次启动走完整流程；后续启动因缓存复用会很快，启动窗口至少停留约 700ms 避免闪烁。
 
 ## 项目结构
 
@@ -145,13 +150,15 @@ npm run build:win
 ├── renderer/
 │   ├── index.html           # 界面结构（首启向导 + 五个视图）
 │   ├── app.js               # 渲染层状态、事件绑定、loadView 数据加载
-│   └── styles.css           # 明暗主题与滚动条样式
+│   ├── styles.css           # 明暗主题与滚动条样式
+│   ├── splash.html          # Electron 启动窗口（动画 + 进度条 + 服务状态）
+│   ├── splash-renderer.js   # 启动窗口渲染逻辑（接收 splash:progress）
+│   └── splash-preload.js    # 启动窗口 contextBridge（暴露 onProgress）
 ├── build/
 │   ├── icon.ico / icon.png  # 应用图标
-│   ├── splash.bmp           # 启动画面第一帧（electron-builder 入口）
-│   ├── splash-frames/       # 启动画面 11 帧动画（进度条 + 阶段文字）
-│   ├── make-splash.py       # 启动画面帧生成脚本（依赖 Pillow）
-│   ├── portable-cache.nsi   # 自定义便携版缓存模板 + 分阶段切帧
+│   ├── splash.bmp           # NSIS 首次解压静态引导图（electron-builder 入口）
+│   ├── make-splash.py       # 静态引导图生成脚本（依赖 Pillow）
+│   ├── portable-cache.nsi   # 自定义便携版缓存模板（复用缓存 + 静态引导图）
 │   ├── patch-portable.js    # 构建前替换 / 构建后恢复模板
 │   └── install-git-hooks.sh # 安装自动推送钩子
 ├── runtime/                 # 内置运行时（不入库，需自行准备）

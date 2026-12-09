@@ -331,7 +331,7 @@ async function init() {
     bindRuntimeProgress();
     bindShutdown();
     if (state.bootstrap.initialized) {
-      await enterApp();
+      await enterApp(state.bootstrap.bootResult);
     } else {
       $('#setup-screen').classList.remove('hidden');
       $('#app-shell').classList.add('hidden');
@@ -348,7 +348,7 @@ function updateSetupPreview() {
     : '目录结构与内置环境将在确认后自动创建';
 }
 
-async function enterApp() {
+async function enterApp(bootResult = null) {
   state.config = await call('app:getConfig');
   state.frameworks = await call('site:frameworks');
   applyTheme(state.config.theme);
@@ -367,7 +367,12 @@ async function enterApp() {
   await Promise.allSettled([loadStats(), loadServices(), loadSites(), loadPhp()]);
   renderMysqlConfig();
   renderRedisConfig();
-  void autoStartServices();
+  if (bootResult) {
+    // 主进程启动窗口已完成服务自启：直接渲染结果，不再显示一遍启动遮罩。
+    applyAutoStartResult(bootResult);
+  } else {
+    void autoStartServices();
+  }
 }
 
 function openSwitchRootModal() {
@@ -405,6 +410,41 @@ function openSwitchRootModal() {
   });
 }
 
+// 消费一次自动启动结果：渲染服务状态、提示异常、刷新数据。
+// overlay=true 时由调用方负责遮罩的显示与隐藏（传统启动路径）；启动窗口路径不显示遮罩。
+async function applyAutoStartResult(result, overlay = false) {
+  const finalServices = {};
+  (result.results || []).forEach((item) => {
+    finalServices[item.name] = item.status;
+  });
+  if (overlay) renderStartupList(finalServices);
+  Object.keys(state.servicePending).forEach((name) => {
+    if (state.servicePending[name] === 'starting') delete state.servicePending[name];
+  });
+  if (result.error) toast(`启动检查异常：${result.error}`, 'error');
+  if (result.skipped) {
+    if (overlay) hideStartupOverlay();
+    renderServiceToggles();
+    return;
+  }
+  const started = result.results.filter((item) => item.status === 'started');
+  const already = result.results.filter((item) => item.status === 'already');
+  const failed = result.results.filter((item) => item.status === 'failed');
+  const parts = [];
+  if (started.length) parts.push(`已自动启动 ${started.map((item) => item.label).join('、')}`);
+  if (already.length) parts.push(`${already.map((item) => item.label).join('、')} 已在运行`);
+  if (parts.length) toast(parts.join('；'));
+  started.filter((item) => item.portChanged).forEach((item) =>
+    toast(`Redis 原端口 ${item.previousPort} 被占用或保留，已自动切换到 ${item.port}，连接配置已同步`, 'error')
+  );
+  failed.forEach((item) => toast(`${item.label} 自动启动失败：${item.error}`, 'error'));
+  renderServiceToggles();
+  if (started.length || failed.length) {
+    await Promise.allSettled([loadServices(), loadStats()]);
+  }
+  if (overlay) hideStartupOverlay();
+}
+
 async function autoStartServices() {
   // 显示全屏遮罩，启动期间禁止用户操作软件；服务全部就绪后隐藏。
   showStartupOverlay();
@@ -435,37 +475,7 @@ async function autoStartServices() {
     const result = await call('service:autoStart');
     clearInterval(poll);
     // 用最终结果渲染一次遮罩列表，避免停留在"启动中…"的中间态。
-    const finalServices = {};
-    (result.results || []).forEach((item) => {
-      finalServices[item.name] = item.status;
-    });
-    renderStartupList(finalServices);
-    // 自动启动完成后清除临时状态，交给真实探测结果，并隐藏遮罩。
-    Object.keys(state.servicePending).forEach((name) => {
-      if (state.servicePending[name] === 'starting') delete state.servicePending[name];
-    });
-    if (result.skipped) {
-      hideStartupOverlay();
-      renderServiceToggles();
-      return;
-    }
-    const started = result.results.filter((item) => item.status === 'started');
-    const already = result.results.filter((item) => item.status === 'already');
-    const failed = result.results.filter((item) => item.status === 'failed');
-    const parts = [];
-    if (started.length) parts.push(`已自动启动 ${started.map((item) => item.label).join('、')}`);
-    if (already.length) parts.push(`${already.map((item) => item.label).join('、')} 已在运行`);
-    if (parts.length) toast(parts.join('；'));
-    started.filter((item) => item.portChanged).forEach((item) =>
-      toast(`Redis 原端口 ${item.previousPort} 被占用或保留，已自动切换到 ${item.port}，连接配置已同步`, 'error')
-    );
-    failed.forEach((item) => toast(`${item.label} 自动启动失败：${item.error}`, 'error'));
-    renderServiceToggles();
-    if (started.length || failed.length) {
-      await Promise.allSettled([loadServices(), loadStats()]);
-    }
-    // 所有服务处理完毕、状态刷新后再放开界面。
-    hideStartupOverlay();
+    await applyAutoStartResult(result, true);
   } catch (error) {
     clearInterval(poll);
     Object.keys(state.servicePending).forEach((name) => {
