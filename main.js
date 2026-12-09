@@ -137,9 +137,16 @@ function serviceBootPercent(states) {
   return 55 + Math.round((total / names.length) * 43);
 }
 
-// 启动阶段依次完成：runtime 准备 -> 默认站点 -> 服务自启，进度实时推给启动窗口。
-// 返回自动启动结果，供渲染进程进入应用时直接渲染最终状态（避免重复显示遮罩）。
-async function runBootSequence(rootDir) {
+// 启动 / 初始化阶段依次完成：（切换目录时先停旧服务）-> runtime 准备 -> 目录结构与配置
+// -> 默认站点 -> 服务自启，进度实时推给启动窗口。
+// firstSetup=true 时写入 setup 配置，让后续 IPC 都使用新工作目录。
+async function runBootSequence(rootDir, options = {}) {
+  const { oldRoot = null, firstSetup = false } = options;
+  if (oldRoot && oldRoot !== rootDir) {
+    sendSplash({ phase: 'init', percent: 2, message: '正在停止旧目录服务…' });
+    await services.stopAllServices(oldRoot);
+    services.resetAutoStart();
+  }
   sendSplash({ phase: 'init', percent: 4, message: '正在检查运行环境…' });
   const result = await prepareRuntime(rootDir, (progress) => {
     if (progress.phase === 'copy' || progress.phase === 'replace') {
@@ -153,8 +160,14 @@ async function runBootSequence(rootDir) {
       });
     }
   });
+  if (firstSetup) {
+    // 必须先建好目录结构（nginx/ 等），refreshGeneratedFiles 才有写入目标。
+    configStore.ensureStructure(rootDir);
+    configStore.readConfig(rootDir);
+    writeSetup(rootDir);
+  }
   if (result.copied) refreshGeneratedFiles(rootDir);
-  services.ensureDefaultSite(rootDir);
+  const defaultSite = services.ensureDefaultSite(rootDir);
 
   sendSplash({ phase: 'services', percent: 55, message: '正在启动服务…', services: {} });
   const timer = setInterval(() => {
@@ -167,7 +180,8 @@ async function runBootSequence(rootDir) {
     });
   }, 160);
   try {
-    return await services.autoStartAll(rootDir);
+    const autoStart = await services.autoStartAll(rootDir);
+    return { autoStart, defaultSite: defaultSite.site };
   } finally {
     clearInterval(timer);
   }
@@ -273,7 +287,8 @@ app.whenReady().then(async () => {
   if (setup) {
     createSplashWindow();
     try {
-      bootResult = await runBootSequence(setup.rootDir);
+      const sequence = await runBootSequence(setup.rootDir);
+      bootResult = sequence.autoStart;
     } catch (error) {
       console.warn('[boot]', error.message);
       bootResult = { skipped: true, results: [], error: error.message };
@@ -411,17 +426,42 @@ ipcMain.handle('app:saveFile', async (event, payload = {}) => {
   return result.filePath;
 });
 
+// 用户确认工作目录后：先显示启动窗口，在窗口内完成 runtime 解压 / 服务启动等初始化，
+// 全部就绪后才让渲染进程进入主界面（不再显示应用内的"启动中"遮罩）。
+async function setupWithSplash(rootDir, oldRoot = null) {
+  createSplashWindow();
+  let sequence;
+  try {
+    sequence = await runBootSequence(rootDir, { oldRoot, firstSetup: true });
+  } catch (error) {
+    console.warn('[setup boot]', error.message);
+    // 初始化出错也要写入配置并保证目录结构存在，否则应用无法进入主界面。
+    configStore.ensureStructure(rootDir);
+    configStore.readConfig(rootDir);
+    writeSetup(rootDir);
+    sequence = {
+      autoStart: { skipped: true, results: [], error: error.message },
+      defaultSite: null
+    };
+    sendSplash({ phase: 'services', percent: 98, message: '初始化遇到问题，正在进入应用…' });
+  }
+  sendSplash({ phase: 'done', percent: 100, message: '准备就绪，正在进入…' });
+  await waitSplashMinimum();
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  closeSplashWindow();
+  bootResult = sequence.autoStart;
+  return {
+    rootDir,
+    config: configStore.readConfig(rootDir),
+    defaultSite: sequence.defaultSite,
+    bootResult: sequence.autoStart
+  };
+}
+
 ipcMain.handle('app:setup', async (event, payload = {}) => {
   const rootDir = path.resolve(payload.rootDir || '');
   if (!rootDir || rootDir === path.parse(rootDir).root) throw new Error('请选择有效的目录');
-  const runtime = await prepareRuntime(rootDir, event);
-  // 必须先建好目录结构（nginx/ 等），refreshGeneratedFiles 才有写入目标。
-  configStore.ensureStructure(rootDir);
-  configStore.readConfig(rootDir);
-  if (runtime.copied) refreshGeneratedFiles(rootDir);
-  const defaultSite = services.ensureDefaultSite(rootDir);
-  writeSetup(rootDir);
-  return { rootDir, config: configStore.readConfig(rootDir), defaultSite: defaultSite.site };
+  return setupWithSplash(rootDir);
 });
 
 // 重新设置工作目录：先停止旧目录的所有服务，再初始化新目录并写入配置。
@@ -430,18 +470,7 @@ ipcMain.handle('app:switchRootDir', async (event, payload = {}) => {
   if (!rootDir || rootDir === path.parse(rootDir).root) throw new Error('请选择有效的目录');
   const oldRoot = requireRoot();
   if (oldRoot === rootDir) throw new Error('新目录与当前工作目录相同，无需切换');
-
-  // 避免旧目录的服务残留占用端口，先完整停止再切换。
-  await services.stopAllServices(oldRoot);
-  services.resetAutoStart();
-
-  const runtime = await prepareRuntime(rootDir, event);
-  configStore.ensureStructure(rootDir);
-  configStore.readConfig(rootDir);
-  if (runtime.copied) refreshGeneratedFiles(rootDir);
-  const defaultSite = services.ensureDefaultSite(rootDir);
-  writeSetup(rootDir);
-  return { rootDir, config: configStore.readConfig(rootDir), defaultSite: defaultSite.site };
+  return setupWithSplash(rootDir, oldRoot);
 });
 
 ipcMain.handle('app:resetSetup', async () => {

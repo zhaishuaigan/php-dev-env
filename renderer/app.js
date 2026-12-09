@@ -403,7 +403,8 @@ function openSwitchRootModal() {
       state.servicePending = {};
       state.mysql = { databases: [], tables: [], selectedDb: '', result: null };
       state.redis = { keys: [], selectedKey: '' };
-      await enterApp();
+      // 启动页已完成初始化与服务自启，直接渲染结果，不再显示应用内遮罩。
+      await enterApp(result.bootResult);
       toast(result.defaultSite
         ? '工作目录已切换，已在新目录创建 localhost:80 PHP 探针站点'
         : '工作目录已切换，服务正在启动', 'info');
@@ -508,7 +509,8 @@ function bindGlobalEvents() {
       if (!rootDir) throw new Error('请选择数据与配置目录');
       const result = await call('app:setup', { rootDir });
       state.bootstrap = { ...state.bootstrap, initialized: true, rootDir: result.rootDir };
-      await enterApp();
+      // 启动页已完成初始化与服务自启，直接渲染结果，不再显示应用内遮罩。
+      await enterApp(result.bootResult);
       toast(result.defaultSite
         ? '初始化完成，已创建 localhost:80 PHP 探针站点'
         : '初始化完成，已创建所需目录', 'info');
