@@ -1211,10 +1211,16 @@ function phpCgiExecutable(version) {
   return version.phpCgiPath || '';
 }
 
+// MySQL 数据目录是否已完成初始化，与 ensureMysqlInitialized 的判断保持一致。
+// 仅作只读探测，不创建目录，避免查询服务状态时意外触发初始化。
+function isMysqlInitialized(rootDir) {
+  return fs.existsSync(path.join(rootDir, 'mysql', 'data', 'mysql'));
+}
+
 async function ensureMysqlInitialized(rootDir, runtime) {
   const dataDir = path.join(rootDir, 'mysql', 'data');
   configStore.ensureDir(dataDir);
-  if (fs.existsSync(path.join(dataDir, 'mysql'))) return;
+  if (isMysqlInitialized(rootDir)) return;
   const server = requireBundled(runtime.mysql.serverExecutable, 'mysqld');
   await runText(server, [
     '--no-defaults',
@@ -1429,7 +1435,13 @@ async function serviceStatuses(rootDir) {
   ]);
   return {
     nginx: { ...nginx, name: 'Nginx', version: runtime.nginx.version, executable: runtime.nginx.executable },
-    mysql: { ...mysql, name: 'MySQL', version: runtime.mysql.version, executable: runtime.mysql.executable },
+    mysql: {
+      ...mysql,
+      name: 'MySQL',
+      version: runtime.mysql.version,
+      executable: runtime.mysql.executable,
+      initialized: isMysqlInitialized(rootDir)
+    },
     php: {
       ...php,
       name: 'PHP-CGI',
@@ -1624,6 +1636,7 @@ module.exports = {
   setPhpExtension,
   startService,
   stopService,
+  isMysqlInitialized,
   serviceStatuses,
   waitForServiceState,
   autoStartAll,

@@ -282,7 +282,7 @@ sh build/install-git-hooks.sh
 
 **启动服务报"未找到内置 xxx"**：`runtime/` 目录不完整或路径不符合上表，对照必需文件清单检查。
 
-**MySQL 首次启动很慢**：首次会执行 `mysqld --initialize-insecure` 初始化数据目录，属正常现象；日志在 `<数据目录>/logs/mysql-error.log`。
+**MySQL 首次启动很慢**：只有数据目录尚未初始化时才会执行 `mysqld --initialize-insecure` 并在卡片上提示"首次启动…可能需要几十秒"；后续启停不再出现该提示。日志在 `<数据目录>/logs/mysql-error.log`。
 
 **端口被占用**：默认使用 80（站点 vhost）、3306、6379，另 PHP-CGI FastCGI 固定走 127.0.0.1:9000。自动启动会检测进程是否存活，启动后立即退出会在总览提示失败；探针页面 502 通常是 PHP-CGI 未运行。
 

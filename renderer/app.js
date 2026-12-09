@@ -543,7 +543,8 @@ function bindGlobalEvents() {
       // 先立即切到"启动中/停止中"并禁用开关，避免用户重复点击。
       state.servicePending[service] = action === 'start' ? 'starting' : 'stopping';
       renderServiceToggles();
-      if (service === 'mysql' && action === 'start') {
+      // 仅数据目录确实尚未初始化时才提示，避免每次启动 MySQL 都误报"首次启动"。
+      if (service === 'mysql' && action === 'start' && state.services.mysql?.initialized === false) {
         toast('首次启动 MySQL 会初始化数据目录，可能需要几十秒');
       }
       // 主进程会在探测确认实际状态后才 resolve，这里才会进入成功分支。
