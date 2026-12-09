@@ -608,15 +608,16 @@ function preparePhpIni(version, rootDir) {
         changed = true;
       }
     });
+    // Redis 也只在首次生成/旧配置升级时自动打开；已有标记时尊重用户手动禁用。
+    if (hasRedisDll) {
+      const withRedis = ensureRedisExtensionLine(content);
+      if (withRedis !== content) {
+        content = withRedis;
+        changed = true;
+      }
+    }
     content = `${PHP_INI_MARKER}\n${content}`;
     changed = true;
-  }
-  if (hasRedisDll) {
-    const withRedis = ensureRedisExtensionLine(content);
-    if (withRedis !== content) {
-      content = withRedis;
-      changed = true;
-    }
   }
   if (changed) fs.writeFileSync(target, content.replace(/\n/g, newline), 'utf8');
 }
