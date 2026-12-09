@@ -37,7 +37,7 @@ def font(size, bold=False):
     return ImageFont.load_default()
 
 
-def rounded_spinner(size, angle, color=(150, 118, 255), thickness=4, sweep=285):
+def rounded_spinner(size, angle, color=(150, 118, 255), thickness=4, sweep=315):
     """超采样绘制圆角转圈指示器，避免缩小后端点尖锐。"""
     scale = 4
     s = size * scale
