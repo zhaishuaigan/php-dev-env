@@ -1316,7 +1316,7 @@ function createColumnRowHtml(data = {}) {
   ).join('');
   const checked = (v) => (v ? 'checked' : '');
   return `
-    <div class="col-row" data-col-row>
+    <div class="col-row col-grid" data-col-row>
       <input class="col-name" type="text" placeholder="列名" value="${esc(d.name)}" />
       <select class="col-type">${options}</select>
       <input class="col-length" type="text" placeholder="长度" value="${esc(d.length)}" />
