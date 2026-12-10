@@ -1178,6 +1178,31 @@ th.sortable:active {
   display: none;
 }
 
+.result-pagination.is-loading {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+/* 翻页/排序时只替换 tbody，保留表头与滚动位置。 */
+.result-loading-row td {
+  height: 92px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 12px;
+}
+
+.result-loading-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-right: 8px;
+  vertical-align: -2px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: shutdown-spin 0.9s linear infinite;
+}
+
 .pagination-info {
   color: var(--text-soft);
   font-size: 12px;

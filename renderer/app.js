@@ -1301,10 +1301,14 @@ async function runSqlQuery(sql, options = {}) {
   const sortColumn = options.sortColumn !== undefined
     ? options.sortColumn
     : (sort && previous?.columns ? previous.columns[sort.colIndex] : '');
+  // 翻页/排序/编辑刷新沿用现有表格，只在 tbody 上显示加载态，避免重建表头。
+  const partial = Boolean(options.reload && previous && $('#sql-result tbody'));
   try {
     state.mysql.querying = true;
     $('#sql-run').disabled = true;
-    $('#sql-result').innerHTML = '<div class="empty">查询中…</div>';
+    $('#sql-pagination').classList.toggle('is-loading', partial);
+    if (partial) showResultLoading(previous.columns.length + (previous.editable ? 1 : 0));
+    else $('#sql-result').innerHTML = '<div class="empty">查询中…</div>';
     const data = await call('mysql:queryPage', {
       sql,
       database,
@@ -1319,7 +1323,8 @@ async function runSqlQuery(sql, options = {}) {
       database,
       table: options.table || (previous?.sql === sql ? previous.table : ''),
       sort,
-      summary: options.summary
+      summary: options.summary,
+      partial
     });
   } catch (error) {
     state.mysql.result = null;
@@ -1329,7 +1334,47 @@ async function runSqlQuery(sql, options = {}) {
   } finally {
     state.mysql.querying = false;
     $('#sql-run').disabled = false;
+    $('#sql-pagination').classList.remove('is-loading');
   }
+}
+
+function sameColumns(a, b) {
+  return Array.isArray(a) && Array.isArray(b)
+    && a.length === b.length
+    && a.every((column, index) => String(column) === String(b[index]));
+}
+
+// 翻页/排序期间只替换 tbody 内容，保留表头 DOM 与滚动位置。
+function showResultLoading(colspan) {
+  const wrap = $('#sql-result');
+  const tbody = wrap?.querySelector('tbody');
+  if (!tbody) return;
+  // 保持原有高度与滚动位置，加载期间表头和数据区都不会跳动。
+  const height = Math.max(60, Math.round(tbody.getBoundingClientRect().height));
+  const scrollTop = wrap.scrollTop;
+  tbody.innerHTML = `<tr class="result-loading-row"><td colspan="${Math.max(1, colspan)}" style="height:${height}px"><span class="result-loading-spinner"></span>数据加载中…</td></tr>`;
+  wrap.scrollTop = scrollTop;
+}
+
+function buildResultBodyHtml(result) {
+  const { columns, rows, editable } = result;
+  return rows.map((row, index) => {
+    const cells = columns.map((_, i) => `<td>${esc(row[i] ?? '')}</td>`).join('');
+    const actions = editable
+      ? `<td class="row-actions-cell"><button class="mini-btn" data-row-action="edit" data-row-index="${index}">编辑</button><button class="mini-btn danger" data-row-action="delete" data-row-index="${index}">删除</button></td>`
+      : '';
+    return `<tr>${cells}${actions}</tr>`;
+  }).join('');
+}
+
+// 只更新已有表头的排序箭头，不重建 <th>。
+function updateResultHeaderSort(result) {
+  $('#sql-result').querySelectorAll('th[data-sort-col]').forEach((th, index) => {
+    const active = result.sort?.colIndex === index;
+    th.classList.toggle('sorted', active);
+    const arrow = th.querySelector('.sort-arrow');
+    if (arrow) arrow.textContent = active ? (result.sort.direction === 'asc' ? ' ▲' : ' ▼') : '';
+  });
 }
 
 function renderSqlResult(result, context = {}) {
@@ -1354,7 +1399,7 @@ function renderSqlResult(result, context = {}) {
   }
   const editable = Boolean(table && database && isEditableSelect(sql));
   const sameTable = previous && previous.table === table && previous.database === database;
-  state.mysql.result = {
+  const next = {
     columns: result.columns,
     rows: result.rows,
     sql,
@@ -1370,8 +1415,17 @@ function renderSqlResult(result, context = {}) {
     paged: Boolean(result.paged),
     summary: context.summary || ''
   };
+  // 列结构一致时仅替换数据行，表头（含排序箭头元素）保持原样。
+  const partial = context.partial && previous && $('#sql-result tbody')
+    && sameColumns(previous.columns, next.columns);
+  state.mysql.result = next;
 
-  renderResultTable();
+  if (partial) {
+    $('#sql-result tbody').innerHTML = buildResultBodyHtml(next);
+    updateResultHeaderSort(next);
+  } else {
+    renderResultTable();
+  }
   const summary = context.summary
     || (result.total !== null && result.total !== undefined
       ? `共 ${result.total} 条 · 第 ${result.page}/${result.pageCount} 页`
@@ -1424,20 +1478,13 @@ function renderPaginationBar(result) {
 function renderResultTable() {
   const result = state.mysql.result;
   if (!result) return;
-  const { columns, rows, sort, editable } = result;
+  const { columns, sort, editable } = result;
   const head = columns.map((column, index) => {
     const active = sort?.colIndex === index;
     const arrow = active ? (sort.direction === 'asc' ? ' ▲' : ' ▼') : '';
-    return `<th class="sortable${active ? ' sorted' : ''}" data-sort-col="${index}" title="点击重新执行 SQL 排序">${esc(column)}${arrow}</th>`;
+    return `<th class="sortable${active ? ' sorted' : ''}" data-sort-col="${index}" title="点击重新执行 SQL 排序"><span class="col-label">${esc(column)}</span><span class="sort-arrow">${arrow}</span></th>`;
   }).join('') + (editable ? '<th class="row-actions-th">操作</th>' : '');
-  const body = rows.map((row, index) => {
-    const cells = columns.map((_, i) => `<td>${esc(row[i] ?? '')}</td>`).join('');
-    const actions = editable
-      ? `<td class="row-actions-cell"><button class="mini-btn" data-row-action="edit" data-row-index="${index}">编辑</button><button class="mini-btn danger" data-row-action="delete" data-row-index="${index}">删除</button></td>`
-      : '';
-    return `<tr>${cells}${actions}</tr>`;
-  }).join('');
-  $('#sql-result').innerHTML = `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+  $('#sql-result').innerHTML = `<table><thead><tr>${head}</tr></thead><tbody>${buildResultBodyHtml(result)}</tbody></table>`;
   renderPaginationBar(result);
 }
 
@@ -1467,7 +1514,8 @@ async function reloadCurrentResult(options = {}) {
     page,
     pageSize,
     sortColumn,
-    summary: result.summary || undefined
+    summary: result.summary || undefined,
+    reload: true
   });
 }
 
