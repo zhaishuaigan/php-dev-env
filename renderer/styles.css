@@ -1898,6 +1898,11 @@ tbody tr:hover {
   margin-top: 14px;
 }
 
+/* 覆盖 .modal-body .field + .field 的纵向间距：这里是左右并列的两列，不应有额外上边距。 */
+.col-options .field + .field {
+  margin-top: 0;
+}
+
 .sql-preview {
   margin: 14px 0 0;
   padding: 10px 12px;
