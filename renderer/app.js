@@ -15,7 +15,8 @@ const state = {
     tables: [],          // 兼容旧代码：当前选中库的表列表
     selectedDb: '',
     selectedTable: '',
-    result: null
+    result: null,        // 当前查询结果上下文：{ columns, rows, sql, database, table, primaryKeys, sort }
+    tableSchemas: {}     // { [database.table]: { primaryKeys: string[] } } 主键缓存
   },
   redis: {
     keys: [],
@@ -407,7 +408,7 @@ function openSwitchRootModal() {
       // 清空依赖旧目录的缓存状态，避免展示旧站点/数据库
       state.services = {};
       state.servicePending = {};
-      state.mysql = { databases: [], tables: [], tablesByDb: {}, expandedDbs: {}, selectedDb: '', selectedTable: '', result: null };
+      state.mysql = { databases: [], tables: [], tablesByDb: {}, expandedDbs: {}, selectedDb: '', selectedTable: '', result: null, tableSchemas: {} };
       state.redis = { keys: [], selectedKey: '' };
       // 启动页已完成初始化与服务自启，直接渲染结果，不再显示应用内遮罩。
       await enterApp(result.bootResult);
@@ -970,7 +971,7 @@ function bindMysqlEvents() {
         database: state.mysql.selectedDb,
         config: readMysqlConfig()
       });
-      renderSqlResult(result);
+      renderSqlResult(result, { sql, database: state.mysql.selectedDb });
     } catch (error) {
       $('#sql-result').innerHTML = `<div class="empty">${esc(error.message)}</div>`;
       $('#sql-summary').textContent = '执行失败';
@@ -982,6 +983,18 @@ function bindMysqlEvents() {
     $('#sql-editor').value = '';
     $('#sql-result').innerHTML = '';
     $('#sql-summary').textContent = '';
+    state.mysql.result = null;
+  });
+
+  // 结果表格：表头点击排序、行内编辑/删除按钮。
+  $('#sql-result').addEventListener('click', async (event) => {
+    const th = event.target.closest('th[data-sort-col]');
+    if (th) return handleSortClick(Number(th.dataset.sortCol));
+    const btn = event.target.closest('button[data-row-action]');
+    if (!btn) return;
+    const index = Number(btn.dataset.rowIndex);
+    if (btn.dataset.rowAction === 'edit') await openEditRowModal(index);
+    else if (btn.dataset.rowAction === 'delete') await deleteResultRow(index);
   });
 
   $('#import-choose').addEventListener('click', async () => {
@@ -1182,13 +1195,14 @@ async function selectTable(table, database = state.mysql.selectedDb) {
 }
 
 async function showTableData(database, table) {
+  const sql = `SELECT * FROM \`${table}\` LIMIT 20`;
   const result = await call('mysql:query', {
-    sql: `SELECT * FROM \`${table}\` LIMIT 20`,
+    sql,
     database,
     config: readMysqlConfig()
   });
-  $('#sql-editor').value = `SELECT * FROM \`${table}\` LIMIT 20;`;
-  renderSqlResult(result);
+  $('#sql-editor').value = `${sql};`;
+  renderSqlResult(result, { sql, database, table });
   $('#sql-summary').textContent = `表数据 · ${database}.${table}`;
   renderTableInfo();
 }
@@ -1199,25 +1213,233 @@ async function showTableStructure(database, table) {
     table,
     config: readMysqlConfig()
   });
-  renderSqlResult(result);
+  // 表结构视图不可编辑，不传入表上下文（避免误生成 UPDATE/DELETE）。
+  renderSqlResult(result, { sql: '', database, table: '' });
   $('#sql-summary').textContent = `表结构 · ${table}`;
 }
 
-function renderSqlResult(result) {
+// 从 SELECT SQL 中解析主表名（取第一个 FROM 后的标识符），用于判断结果是否可编辑。
+// 仅解析简单形式：FROM `table` / FROM table / FROM `db`.`table` / FROM db.table。
+function parseSelectTable(sql) {
+  const match = String(sql || '').match(/\bfrom\s+`?([A-Za-z0-9_$]+)`?(?:\s*\.\s*`?([A-Za-z0-9_$]+)`?)?/i);
+  if (!match) return { database: '', table: '' };
+  return { database: match[1] && match[2] ? match[1] : '', table: match[2] || match[1] };
+}
+
+// 判断一条 SQL 是否为"简单单表 SELECT"——只有这类结果支持行编辑/删除。
+function isEditableSelect(sql) {
+  const s = String(sql || '').trim().toLowerCase().replace(/;\s*$/, '');
+  if (!/^select\b/.test(s)) return false;
+  if (/\bjoin\b|\bunion\b|\bgroup\s+by\b|\bhaving\b|\bdistinct\b|\bwith\b|\bover\b/.test(s)) return false;
+  // 聚合函数（count/sum/avg 等）结果不可定位到物理行。
+  if (/\b(count|sum|avg|min|max)\s*\(/.test(s)) return false;
+  // 子查询：FROM ( SELECT ...
+  if (/\bfrom\s*\(/.test(s)) return false;
+  return true;
+}
+
+// 获取表主键列（带缓存）。DESCRIBE 结果中 Key 列为 'PRI' 的即主键。
+async function getTablePrimaryKeys(database, table) {
+  if (!database || !table) return [];
+  const key = `${database}.${table}`;
+  if (state.mysql.tableSchemas[key]) return state.mysql.tableSchemas[key].primaryKeys;
+  const desc = await call('mysql:describeTable', { database, table, config: readMysqlConfig() });
+  const keyIdx = desc.columns.findIndex((c) => c.toLowerCase() === 'key');
+  const fieldIdx = desc.columns.findIndex((c) => c.toLowerCase() === 'field');
+  const primaryKeys = [];
+  if (keyIdx >= 0 && fieldIdx >= 0) {
+    desc.rows.forEach((row) => {
+      if (String(row[keyIdx] || '').toUpperCase() === 'PRI') primaryKeys.push(String(row[fieldIdx]));
+    });
+  }
+  state.mysql.tableSchemas[key] = { primaryKeys };
+  return primaryKeys;
+}
+
+// 用主键（若有）构造定位单行的 WHERE 条件；无主键时退化为用所有列精确匹配。
+function buildRowWhere(columns, row, primaryKeys) {
+  const BT = '`';
+  const pkSet = (primaryKeys || []).map((k) => k.toLowerCase());
+  let idxs = columns.map((_, i) => i).filter((i) => pkSet.includes(String(columns[i]).toLowerCase()));
+  const usingPk = idxs.length > 0;
+  if (!usingPk) idxs = columns.map((_, i) => i);
+  const parts = idxs.map((i) => {
+    const value = row[i];
+    const col = `${BT}${columns[i]}${BT}`;
+    if (value === null || value === undefined || value === 'NULL') return `${col} IS NULL`;
+    return `${col} = '${String(value).replace(/'/g, "''")}'`;
+  });
+  return { sql: parts.join(' AND '), usingPk };
+}
+
+function sqlEscape(value) {
+  if (value === null || value === undefined) return 'NULL';
+  const v = String(value);
+  // 空字符串保留为空串；字面 NULL 当作 NULL；其余转义后加引号（MySQL 会自动转换数值列）。
+  if (v === 'NULL') return 'NULL';
+  return `'${v.replace(/'/g, "''")}'`;
+}
+
+// 表头排序：数值列按数值比较，否则按字符串本地化比较。null 始终排在末尾。
+function sortResultRows(rows, columns, sort) {
+  if (!sort || sort.colIndex < 0 || !columns[sort.colIndex]) return rows;
+  const idx = sort.colIndex;
+  const factor = sort.direction === 'desc' ? -1 : 1;
+  const values = rows.map((r) => r[idx]);
+  const numeric = values.every((v) => v === null || v === undefined || v === 'NULL' || v === '' || !isNaN(Number(v)));
+  return rows.slice().sort((a, b) => {
+    const av = a[idx], bv = b[idx];
+    const aNull = av === null || av === undefined || av === 'NULL';
+    const bNull = bv === null || bv === undefined || bv === 'NULL';
+    if (aNull && bNull) return 0;
+    if (aNull) return 1;
+    if (bNull) return -1;
+    if (numeric) return (Number(av) - Number(bv)) * factor;
+    return String(av).localeCompare(String(bv), 'zh-CN', { numeric: true, sensitivity: 'base' }) * factor;
+  });
+}
+
+function renderSqlResult(result, context = {}) {
   if (!result || !result.columns?.length) {
+    state.mysql.result = null;
     $('#sql-result').innerHTML = `<div class="empty">${esc(result?.message || '执行成功')}</div>`;
     $('#sql-summary').textContent = result?.message || '执行成功';
     return;
   }
-  $('#sql-result').innerHTML = `
-    <table>
-      <thead><tr>${result.columns.map((column) => `<th>${esc(column)}</th>`).join('')}</tr></thead>
-      <tbody>
-        ${result.rows.map((row) => `<tr>${result.columns.map((_, index) => `<td>${esc(row[index] ?? '')}</td>`).join('')}</tr>`).join('')}
-      </tbody>
-    </table>
-  `;
+
+  const sql = context.sql || '';
+  let table = context.table || '';
+  let database = context.database || state.mysql.selectedDb;
+  if (!table && sql) {
+    const parsed = parseSelectTable(sql);
+    if (parsed.table) {
+      table = parsed.table;
+      if (!database && parsed.database) database = parsed.database;
+    }
+  }
+  const editable = Boolean(table && database && isEditableSelect(sql));
+  state.mysql.result = {
+    columns: result.columns,
+    rows: result.rows,
+    sql,
+    database,
+    table,
+    editable,
+    primaryKeys: [],
+    sort: null
+  };
+
+  renderResultTable();
   $('#sql-summary').textContent = result.message || `${result.rows.length} 行`;
+
+  // 可编辑时异步加载主键缓存（不阻塞首次渲染）；加载完成后无视觉变化，仅供编辑/删除定位行。
+  if (editable) getTablePrimaryKeys(database, table).then((keys) => {
+    if (state.mysql.result && state.mysql.result.table === table && state.mysql.result.database === database) {
+      state.mysql.result.primaryKeys = keys;
+    }
+  }).catch(() => {});
+}
+
+// 根据 state.mysql.result 渲染结果表格（排序/编辑后复用）。
+function renderResultTable() {
+  const result = state.mysql.result;
+  if (!result) return;
+  const { columns, rows, sort, editable } = result;
+  const displayRows = sort ? sortResultRows(rows, columns, sort) : rows;
+  const head = columns.map((column, index) => {
+    const active = sort?.colIndex === index;
+    const arrow = active ? (sort.direction === 'asc' ? ' ▲' : ' ▼') : '';
+    return `<th class="sortable" data-sort-col="${index}" title="点击排序">${esc(column)}${arrow}</th>`;
+  }).join('') + (editable ? '<th class="row-actions-th">操作</th>' : '');
+  const body = displayRows.map((row) => {
+    // 排序列与原始数据行索引的对应关系：用值找原始行号，保证编辑/删除指向正确行。
+    const originalIndex = sort ? rows.indexOf(row) : displayRows.indexOf(row);
+    const cells = columns.map((_, i) => `<td>${esc(row[i] ?? '')}</td>`).join('');
+    const actions = editable
+      ? `<td class="row-actions-cell"><button class="mini-btn" data-row-action="edit" data-row-index="${originalIndex}">编辑</button><button class="mini-btn danger" data-row-action="delete" data-row-index="${originalIndex}">删除</button></td>`
+      : '';
+    return `<tr>${cells}${actions}</tr>`;
+  }).join('');
+  $('#sql-result').innerHTML = `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+// 表头点击排序：同列切换升/降，换列则升序。
+function handleSortClick(colIndex) {
+  const result = state.mysql.result;
+  if (!result) return;
+  const current = result.sort;
+  if (current && current.colIndex === colIndex) {
+    result.sort = { colIndex, direction: current.direction === 'asc' ? 'desc' : 'asc' };
+  } else {
+    result.sort = { colIndex, direction: 'asc' };
+  }
+  renderResultTable();
+}
+
+// 编辑结果行：弹窗展示各列当前值，确认后生成 UPDATE 并执行。
+function openEditRowModal(rowIndex) {
+  const result = state.mysql.result;
+  if (!result || !result.editable) return toast('当前结果不支持编辑', 'error');
+  const row = result.rows[rowIndex];
+  if (!row) return toast('未找到该行数据', 'error');
+  const body = result.columns.map((col, i) => field(`col_${i}`, col, row[i] === null || row[i] === 'NULL' ? '' : String(row[i] ?? ''))).join('');
+  showModal({
+    title: `编辑行 · ${result.table}`,
+    body,
+    wide: true,
+    submitText: '保存修改',
+    onConfirm: async (form) => {
+      const newValues = result.columns.map((_, i) => formValue(form, `col_${i}`));
+      const { sql: where, usingPk } = buildRowWhere(result.columns, row, result.primaryKeys);
+      if (!usingPk) {
+        const ok = await confirmAction(
+          '该表没有主键',
+          '将使用当前行的全部字段值定位这一行，可能同时修改内容完全相同的其它行。确定继续吗？',
+          '继续修改'
+        );
+        if (!ok) return false;
+      }
+      const sets = result.columns.map((col, i) => `\`${col}\` = ${sqlEscape(newValues[i])}`).join(', ');
+      const sql = `UPDATE \`${result.table}\` SET ${sets} WHERE ${where} LIMIT 1`;
+      await call('mysql:execute', { sql, database: result.database, config: readMysqlConfig() });
+      toast('记录已更新');
+      await refreshCurrentResult();
+      return true;
+    }
+  });
+}
+
+// 删除结果行：确认后用主键定位，生成 DELETE 并执行。
+async function deleteResultRow(rowIndex) {
+  const result = state.mysql.result;
+  if (!result || !result.editable) return toast('当前结果不支持删除', 'error');
+  const row = result.rows[rowIndex];
+  if (!row) return toast('未找到该行数据', 'error');
+  const { sql: where, usingPk } = buildRowWhere(result.columns, row, result.primaryKeys);
+  const summary = result.columns.slice(0, 3).map((c, i) => `${c}=${row[i] ?? 'NULL'}`).join('，');
+  const ok = await confirmAction(
+    '删除记录',
+    `确定删除这条记录吗？${summary ? `（${summary}）` : ''}${usingPk ? '' : ' 注意：该表没有主键，将用全部字段值定位，可能同时删除内容相同的其它行。'}`,
+    '确认删除'
+  );
+  if (!ok) return;
+  const sql = `DELETE FROM \`${result.table}\` WHERE ${where} LIMIT 1`;
+  await call('mysql:execute', { sql, database: result.database, config: readMysqlConfig() });
+  toast('记录已删除');
+  await refreshCurrentResult();
+}
+
+// 编辑/删除后重新执行当前查询，刷新结果表格。
+async function refreshCurrentResult() {
+  const result = state.mysql.result;
+  if (!result || !result.sql) return;
+  const fresh = await call('mysql:query', {
+    sql: result.sql,
+    database: result.database,
+    config: readMysqlConfig()
+  });
+  renderSqlResult(fresh, { sql: result.sql, database: result.database, table: result.table });
+  $('#sql-summary').textContent = fresh.message || `${fresh.rows.length} 行`;
 }
 
 async function runDdl(sql, successMessage) {

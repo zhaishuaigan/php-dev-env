@@ -656,6 +656,50 @@ tbody tr:hover {
   border-color: var(--text-soft);
 }
 
+/* 结果表格：可排序表头 + 行操作列 */
+th.sortable {
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.15s;
+}
+
+th.sortable:hover {
+  color: var(--text);
+}
+
+th.sortable:active {
+  color: var(--accent);
+}
+
+.row-actions-th,
+.row-actions-cell {
+  white-space: nowrap;
+  width: 1px;
+}
+
+.row-actions-cell {
+  display: table-cell;
+}
+
+.row-actions-cell .mini-btn {
+  margin-right: 6px;
+}
+
+.row-actions-cell .mini-btn:last-child {
+  margin-right: 0;
+}
+
+.mini-btn.danger {
+  color: #e5484d;
+  border-color: rgba(229, 72, 77, 0.4);
+}
+
+.mini-btn.danger:hover {
+  color: #ff6b6f;
+  border-color: #e5484d;
+  background: rgba(229, 72, 77, 0.08);
+}
+
 .root-link {
   border: 0;
   background: transparent;
