@@ -3,6 +3,8 @@ const path = require('path');
 const crypto = require('crypto');
 
 const CONFIG_VERSION = 2;
+// 全新初始化的默认 PHP 版本：内置 8.5.13。
+const DEFAULT_PHP_VERSION_ID = 'php-8.5';
 const RUNTIME_DIR = 'runtime';
 const RUNTIME_MANIFEST = '.runtime-manifest.json';
 const RUNTIME_CHECKS = [
@@ -387,7 +389,7 @@ function defaultConfig(rootDir) {
       dumpExecutable: runtime.mysql.dumpExecutable
     },
     php: {
-      activeVersionId: 'php-8.4',
+      activeVersionId: DEFAULT_PHP_VERSION_ID,
       versions: runtime.php.map((item) => ({
         id: item.id,
         name: item.name,
@@ -694,6 +696,27 @@ function migrateImportedPhpVersions(rootDir) {
   return true;
 }
 
+// 一次性迁移：把仍停留在旧默认 PHP 8.4 的激活版本升级到新默认 8.5。
+// 用标记文件保证只迁移一次；用户之后主动切回 8.4 不会被反复改走。
+function migrateDefaultPhpVersion(rootDir) {
+  const marker = path.join(rootDir, 'config', '.default-php-8.5.migrated');
+  if (fs.existsSync(marker)) return;
+  const file = configPath(rootDir);
+  try {
+    if (fs.existsSync(file)) {
+      const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (stored.php && stored.php.activeVersionId === 'php-8.4' &&
+          (stored.php.versions || []).some((item) => item.id === DEFAULT_PHP_VERSION_ID)) {
+        stored.php.activeVersionId = DEFAULT_PHP_VERSION_ID;
+        fs.writeFileSync(file, JSON.stringify(stored, null, 2), 'utf8');
+      }
+    }
+    fs.writeFileSync(marker, '1', 'utf8');
+  } catch {
+    // 配置文件暂时不可读时忽略，下次启动再迁移。
+  }
+}
+
 function ensureStructure(rootDir) {
   const dirs = [
     rootDir,
@@ -719,6 +742,7 @@ function ensureStructure(rootDir) {
 
   // 先迁移旧位置导入的 PHP，再按其新 phpDir 修复 ini。
   migrateImportedPhpVersions(rootDir);
+  migrateDefaultPhpVersion(rootDir);
   const runtime = runtimeInfo(rootDir);
   runtime.php.forEach((version) => preparePhpIni(version, rootDir));
   // 导入版本的配置在 app.json 里，直接读文件避免 readConfig() 递归调用 ensureStructure()。

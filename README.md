@@ -273,7 +273,7 @@ PHP 管理页顶部提供「官方下载」按钮（提示文字中的链接同�
   "autoStartServices": true,
   "nginx": { "executable": "...", "vhostDir": "..." },
   "mysql": { "host": "127.0.0.1", "port": 3306, "user": "root", "password": "" },
-  "php": { "activeVersionId": "php-8.4", "versions": [] },
+  "php": { "activeVersionId": "php-8.5", "versions": [] },
   "redis": { "host": "127.0.0.1", "port": 6379, "password": "", "database": 0 }
 }
 ```
