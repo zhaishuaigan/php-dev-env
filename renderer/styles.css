@@ -1179,6 +1179,15 @@ th.sortable:active {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+
+/* 按钮与下拉框固定单行，避免空间不足时文字被挤成竖排。 */
+.pagination-actions .mini-btn,
+.pagination-actions .pagination-size {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .pagination-position {
