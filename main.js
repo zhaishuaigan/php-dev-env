@@ -590,6 +590,14 @@ ipcMain.handle('mysql:describeTable', async (event, payload = {}) =>
 ipcMain.handle('mysql:query', async (event, payload = {}) =>
   services.mysqlQuery(requireRoot(), payload.sql, payload.database, payload.config)
 );
+ipcMain.handle('mysql:queryPage', async (event, payload = {}) =>
+  services.mysqlQueryPage(requireRoot(), payload.sql, payload.database, payload.config, {
+    page: payload.page,
+    pageSize: payload.pageSize,
+    sortColumn: payload.sortColumn,
+    sortDirection: payload.sortDirection
+  })
+);
 ipcMain.handle('mysql:execute', async (event, payload = {}) =>
   services.mysqlExecute(requireRoot(), payload.sql, payload.database, payload.config)
 );

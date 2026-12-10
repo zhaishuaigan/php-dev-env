@@ -1157,6 +1157,55 @@ th.sortable:active {
   max-height: 280px;
 }
 
+.result-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.result-pagination:empty {
+  display: none;
+}
+
+.pagination-info {
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.pagination-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pagination-position {
+  color: var(--text-soft);
+  font-size: 12px;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.pagination-size {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel-2);
+  color: var(--text-soft);
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.mini-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+th.sortable.sorted {
+  color: var(--accent);
+}
+
 .transfer-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -136,6 +136,98 @@ async function mysqlQuery(rootDir, sql, database, patch) {
   return parseBatchTable(stdout);
 }
 
+// 在 SQL 顶层（跳过字符串、反引号标识符和括号内部）查找关键字最后出现的位置。
+// 用于剥离原有的 ORDER BY / LIMIT，避免与分页、点击表头排序生成的子句冲突。
+function findTopLevelClause(sql, pattern) {
+  const re = new RegExp(pattern.source, pattern.flags.includes('i') ? pattern.flags : `${pattern.flags}i`);
+  let depth = 0;
+  let quote = null;
+  let last = null;
+  for (let i = 0; i < sql.length; i += 1) {
+    const ch = sql[i];
+    if (quote) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === quote) {
+        if (sql[i + 1] === quote) { i += 1; continue; }
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue; }
+    if (ch === '(') { depth += 1; continue; }
+    if (ch === ')') { depth = Math.max(0, depth - 1); continue; }
+    if (depth !== 0) continue;
+    re.lastIndex = i;
+    const match = re.exec(sql);
+    if (!match || match.index !== i) continue;
+    const before = i > 0 ? sql[i - 1] : '';
+    const after = sql[i + match[0].length] || '';
+    if (/[A-Za-z0-9_$]/.test(before) || /[A-Za-z0-9_$]/.test(after)) continue;
+    last = { index: i, length: match[0].length };
+    i += match[0].length - 1;
+  }
+  return last;
+}
+
+function preparePagedSql(sql) {
+  let text = String(sql || '').trim().replace(/;\s*$/, '').trim();
+  const limit = findTopLevelClause(text, /limit\b/g);
+  if (limit) text = text.slice(0, limit.index).trim();
+  const order = findTopLevelClause(text, /order\s+by\b/g);
+  if (order) text = text.slice(0, order.index).trim();
+  return text;
+}
+
+function escapeSortColumn(column) {
+  return `\`${String(column).replace(/`/g, '``')}\``;
+}
+
+// 查询结果分页：把 ORDER BY / LIMIT 下推到 SQL，由数据库返回当前页数据。
+// 非 SELECT 语句（如 SHOW / DESCRIBE）保持原行为，不做分页。
+async function mysqlQueryPage(rootDir, sql, database, patch, options = {}) {
+  const rawSql = String(sql || '').trim();
+  const pageSize = Math.min(500, Math.max(1, parseInt(options.pageSize, 10) || 20));
+  const requestedPage = Math.max(1, parseInt(options.page, 10) || 1);
+  const sortColumn = options.sortColumn ? String(options.sortColumn) : '';
+  const sortDirection = String(options.sortDirection || 'asc').toLowerCase() === 'desc' ? 'DESC' : 'ASC';
+  const baseSql = /^select\b/i.test(rawSql.replace(/;\s*$/, '').trim()) ? preparePagedSql(rawSql) : '';
+
+  if (!baseSql) {
+    const result = await mysqlQuery(rootDir, rawSql, database, patch);
+    return {
+      ...result,
+      total: result.rows.length,
+      page: 1,
+      pageSize: Math.max(result.rows.length, 1),
+      pageCount: 1,
+      paged: false
+    };
+  }
+
+  let total = null;
+  try {
+    const counted = await mysqlQuery(
+      rootDir,
+      `SELECT COUNT(*) AS \`__total\` FROM (${baseSql}) AS \`__page_source\``,
+      database,
+      patch
+    );
+    const rawTotal = counted.rows[0]?.[0];
+    if (rawTotal !== undefined && rawTotal !== null && rawTotal !== 'NULL') total = Number(rawTotal) || 0;
+  } catch (_) {
+    // 某些复杂 SQL 无法作为派生表统计总数，退化为仅显示“下一页/上一页”。
+    total = null;
+  }
+
+  const pageCount = total === null ? null : Math.max(1, Math.ceil(total / pageSize));
+  const page = pageCount === null ? requestedPage : Math.min(requestedPage, pageCount);
+  const order = sortColumn ? ` ORDER BY ${escapeSortColumn(sortColumn)} ${sortDirection}` : '';
+  const pagedSql = `${baseSql}${order} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
+  const result = await mysqlQuery(rootDir, pagedSql, database, patch);
+
+  return { ...result, total, page, pageSize, pageCount, paged: true };
+}
+
 async function listDatabases(rootDir, patch) {
   const result = await mysqlQuery(rootDir, 'SHOW DATABASES', '', patch);
   return result.rows.map((row) => row[0]).filter(Boolean);
@@ -1614,6 +1706,7 @@ module.exports = {
   generateVhost,
   mysqlExecute,
   mysqlQuery,
+  mysqlQueryPage,
   listDatabases,
   listTables,
   describeTable,
