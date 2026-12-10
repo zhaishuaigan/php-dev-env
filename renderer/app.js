@@ -835,6 +835,7 @@ function openSiteModal(site = null) {
         <span>框架预设</span>
         <select name="framework">${frameworkOptions(site?.framework || 'static')}</select>
       </label>
+      ${editing ? `
       ${field('proxyTarget', '反向代理目标（proxy 框架使用）', site?.proxyTarget || '', 'text', 'placeholder="http://127.0.0.1:3000"')}
       ${field('phpVersion', '关联 PHP 版本（仅备注）', site?.phpVersion || '')}
       <label class="field">
@@ -844,12 +845,15 @@ function openSiteModal(site = null) {
           <option value="0" ${site?.enabled === false ? 'selected' : ''}>停用</option>
         </select>
       </label>
+      ` : ''}
     </div>
+    ${editing ? `
     ${field('notes', '备注', site?.notes || '')}
     <label class="field" style="margin-top:14px">
       <span>自定义 Nginx 配置（留空则根据框架预设生成）</span>
       <textarea name="customConfig" class="code-editor" spellcheck="false">${esc(site?.customConfig || '')}</textarea>
     </label>
+    ` : ''}
     <div class="hint">Laravel / ThinkPHP 预设会指向 public 目录；PHP 站点默认使用 127.0.0.1:9000 的 fastcgi_pass。</div>
   `;
 
@@ -859,18 +863,22 @@ function openSiteModal(site = null) {
     wide: true,
     submitText: editing ? '保存修改' : '创建站点',
     onConfirm: async (form) => {
+      // 新建时只提交基础字段；反向代理/关联PHP/状态/备注/自定义配置留空由后端补默认值
+      // （enabled 不传时后端默认启用，customConfig 不传时按框架预设生成）。
       const input = {
         name: formValue(form, 'name'),
         domain: formValue(form, 'domain'),
         port: Number(formValue(form, 'port')),
         root: formValue(form, 'root'),
-        framework: formValue(form, 'framework'),
-        proxyTarget: formValue(form, 'proxyTarget'),
-        phpVersion: formValue(form, 'phpVersion'),
-        enabled: formValue(form, 'enabled') === '1',
-        notes: formValue(form, 'notes'),
-        customConfig: form.elements.customConfig.value
+        framework: formValue(form, 'framework')
       };
+      if (editing) {
+        input.proxyTarget = formValue(form, 'proxyTarget');
+        input.phpVersion = formValue(form, 'phpVersion');
+        input.enabled = formValue(form, 'enabled') === '1';
+        input.notes = formValue(form, 'notes');
+        input.customConfig = form.elements.customConfig.value;
+      }
       const result = editing
         ? await call('site:update', { id: site.id, input })
         : await call('site:add', input);
