@@ -1804,6 +1804,119 @@ tbody tr:hover {
   margin-top: 8px;
 }
 
+/* ---------------- 可视化建表列编辑器 ---------------- */
+.col-editor {
+  margin-top: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.col-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.col-editor-head > span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.col-grid {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr 0.8fr 1.1fr 0.7fr 0.7fr 1.1fr 30px;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 10px;
+}
+
+.col-head {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.col-head span {
+  white-space: nowrap;
+}
+
+.col-row {
+  border-bottom: 1px solid var(--line);
+}
+
+.col-row:last-child {
+  border-bottom: 0;
+}
+
+.col-grid input,
+.col-grid select {
+  padding: 6px 8px;
+  font-size: 12px;
+  height: 34px;
+}
+
+.col-flag {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.col-flag input {
+  width: auto;
+  height: auto;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.col-remove {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  height: 34px;
+}
+
+.col-remove:hover {
+  color: #e5484d;
+}
+
+.col-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.sql-preview {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  min-height: 44px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text);
+}
+
+.sql-preview.error {
+  color: #e5484d;
+}
+
 .inline-link {
   padding: 0;
   border: none;

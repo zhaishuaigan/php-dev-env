@@ -204,7 +204,7 @@ function notifyNginxReload(reload) {
   else toast(reload.message || 'Nginx 重载失败', 'error');
 }
 
-function showModal({ title, body, submitText = '保存', wide = false, onConfirm }) {
+function showModal({ title, body, submitText = '保存', wide = false, onConfirm, onReady }) {
   return new Promise((resolve) => {
     const root = $('#modal-root');
     root.innerHTML = `
@@ -276,6 +276,9 @@ function showModal({ title, body, submitText = '保存', wide = false, onConfirm
         }
       }
     });
+
+    // 可选钩子：弹窗 DOM 与事件就绪后调用，供动态表单（如可视化建表）绑定行增删等事件。
+    if (typeof onReady === 'function') onReady(form, root);
   });
 }
 
@@ -1245,24 +1248,169 @@ function openCreateDatabaseModal() {
   });
 }
 
+const TABLE_COLUMN_TYPES = [
+  'INT', 'BIGINT', 'SMALLINT', 'TINYINT', 'VARCHAR', 'CHAR', 'TEXT',
+  'LONGTEXT', 'MEDIUMTEXT', 'DECIMAL', 'FLOAT', 'DOUBLE', 'DATE',
+  'DATETIME', 'TIMESTAMP', 'TIME', 'JSON', 'BOOLEAN'
+];
+const LENGTH_REQUIRED_TYPES = ['VARCHAR', 'CHAR'];
+const PRECISION_TYPES = ['DECIMAL', 'NUMERIC', 'FLOAT', 'DOUBLE'];
+const INTEGER_TYPES = ['INT', 'BIGINT', 'SMALLINT', 'TINYINT', 'MEDIUMINT'];
+
+function formatColumnType(type, length) {
+  const t = String(type || '').toUpperCase();
+  const len = String(length || '').trim();
+  if (LENGTH_REQUIRED_TYPES.includes(t)) return len ? `${t}(${len})` : t;
+  if (PRECISION_TYPES.includes(t)) return len ? `${t}(${len})` : t;
+  return t;
+}
+
+function formatColumnDefault(value) {
+  const v = String(value == null ? '' : value).trim();
+  if (!v) return '';
+  if (/^CURRENT_TIMESTAMP(\(\))?$/i.test(v)) return v.toUpperCase();
+  if (/^NULL$/i.test(v)) return 'NULL';
+  return `'${v.replace(/'/g, "''")}'`;
+}
+
+// 由列定义生成 CREATE TABLE SQL。抽成纯函数便于测试与 SQL 预览复用。
+function buildCreateTableSql(name, columns, opts = {}) {
+  const BT = '`';
+  const table = String(name || '').trim();
+  if (!/^[A-Za-z0-9_]+$/.test(table)) throw new Error('表名只能包含字母、数字和下划线');
+  if (!Array.isArray(columns) || !columns.length) throw new Error('至少需要一个字段');
+  const seen = new Set();
+  const defs = [];
+  const pk = [];
+  columns.forEach((c) => {
+    const colName = String(c.name || '').trim();
+    if (!/^[A-Za-z0-9_]+$/.test(colName)) throw new Error(`字段名「${colName || '(空)'}」只能包含字母、数字和下划线`);
+    if (seen.has(colName.toLowerCase())) throw new Error(`字段名「${colName}」重复`);
+    seen.add(colName.toLowerCase());
+    const type = String(c.type || '').toUpperCase();
+    const len = String(c.length || '').trim();
+    if (LENGTH_REQUIRED_TYPES.includes(type) && !len) throw new Error(`字段「${colName}」的 ${type} 类型需要填写长度`);
+    if (c.autoIncrement && !INTEGER_TYPES.includes(type)) throw new Error(`自增字段「${colName}」必须是整数类型`);
+    if (c.autoIncrement && !c.primary) throw new Error(`自增字段「${colName}」必须同时勾选「主键」`);
+    let def = `${BT}${colName}${BT} ${formatColumnType(type, len)}`;
+    def += (c.primary || !c.nullable) ? ' NOT NULL' : ' NULL';
+    if (c.autoIncrement) def += ' AUTO_INCREMENT';
+    const dflt = formatColumnDefault(c.defaultValue);
+    if (dflt) def += ` DEFAULT ${dflt}`;
+    defs.push(def);
+    if (c.primary) pk.push(`${BT}${colName}${BT}`);
+  });
+  if (pk.length) defs.push(`PRIMARY KEY (${pk.join(', ')})`);
+  const engine = String(opts.engine || 'InnoDB').trim() || 'InnoDB';
+  const charset = String(opts.charset || 'utf8mb4').trim() || 'utf8mb4';
+  return `CREATE TABLE ${BT}${table}${BT} (\n  ${defs.join(',\n  ')}\n) ENGINE=${engine} DEFAULT CHARSET=${charset}`;
+}
+
+function createColumnRowHtml(data = {}) {
+  const d = {
+    name: '', type: 'INT', length: '', nullable: false,
+    primary: false, autoIncrement: false, defaultValue: '', ...data
+  };
+  const options = TABLE_COLUMN_TYPES.map((t) =>
+    `<option value="${t}" ${d.type === t ? 'selected' : ''}>${t}</option>`
+  ).join('');
+  const checked = (v) => (v ? 'checked' : '');
+  return `
+    <div class="col-row" data-col-row>
+      <input class="col-name" type="text" placeholder="列名" value="${esc(d.name)}" />
+      <select class="col-type">${options}</select>
+      <input class="col-length" type="text" placeholder="长度" value="${esc(d.length)}" />
+      <label class="col-flag"><input type="checkbox" class="col-null" ${checked(d.nullable)} /> 允许NULL</label>
+      <label class="col-flag"><input type="checkbox" class="col-pk" ${checked(d.primary)} /> 主键</label>
+      <label class="col-flag"><input type="checkbox" class="col-ai" ${checked(d.autoIncrement)} /> 自增</label>
+      <input class="col-default" type="text" placeholder="默认值" value="${esc(d.defaultValue)}" />
+      <button type="button" class="col-remove" title="删除该字段">×</button>
+    </div>
+  `;
+}
+
+function collectTableColumns(form) {
+  return Array.from(form.querySelectorAll('[data-col-row]')).map((row) => ({
+    name: row.querySelector('.col-name').value,
+    type: row.querySelector('.col-type').value,
+    length: row.querySelector('.col-length').value,
+    nullable: row.querySelector('.col-null').checked,
+    primary: row.querySelector('.col-pk').checked,
+    autoIncrement: row.querySelector('.col-ai').checked,
+    defaultValue: row.querySelector('.col-default').value
+  }));
+}
+
 function openCreateTableModal() {
   if (!state.mysql.selectedDb) return toast('请先选择数据库', 'error');
+  const initialRows = createColumnRowHtml({ name: 'id', type: 'INT', primary: true, autoIncrement: true });
   showModal({
     title: '新建数据表',
+    wide: true,
+    submitText: '创建表',
     body: `
       ${field('name', '表名', '', 'text', 'placeholder="例如 users"')}
-      <label class="field" style="margin-top:14px">
-        <span>建表 SQL（可留空使用简单模板）</span>
-        <textarea name="sql" class="code-editor" spellcheck="false" placeholder="id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(100) NOT NULL"></textarea>
-      </label>
-      <div class="hint">留空时创建包含 id、created_at 两个字段的简单表。</div>
+      <div class="col-editor">
+        <div class="col-editor-head">
+          <span>字段定义</span>
+          <button type="button" class="mini-btn col-add">+ 添加字段</button>
+        </div>
+        <div class="col-grid col-head">
+          <span>列名</span><span>类型</span><span>长度</span><span>允许NULL</span>
+          <span>主键</span><span>自增</span><span>默认值</span><span></span>
+        </div>
+        <div class="col-rows">${initialRows}</div>
+      </div>
+      <div class="col-options">
+        <label class="field"><span>字符集</span><select name="charset">
+          <option value="utf8mb4" selected>utf8mb4（推荐）</option>
+          <option value="utf8">utf8</option>
+          <option value="gbk">gbk</option>
+        </select></label>
+        <label class="field"><span>存储引擎</span><select name="engine">
+          <option value="InnoDB" selected>InnoDB（推荐）</option>
+          <option value="MyISAM">MyISAM</option>
+        </select></label>
+      </div>
+      <pre class="sql-preview"></pre>
+      <div class="hint">自增字段须为整数类型且同时勾选「主键」；VARCHAR/CHAR 需要填写长度。默认值留空表示不设置，CURRENT_TIMESTAMP / NULL 会作为表达式处理。</div>
     `,
-    wide: true,
+    onReady: (form) => {
+      const rowsEl = form.querySelector('.col-rows');
+      const previewEl = form.querySelector('.sql-preview');
+      const refresh = () => {
+        try {
+          const cols = collectTableColumns(form);
+          previewEl.textContent = buildCreateTableSql(formValue(form, 'name'), cols, {
+            charset: formValue(form, 'charset'), engine: formValue(form, 'engine')
+          });
+          previewEl.classList.remove('error');
+        } catch (error) {
+          previewEl.textContent = `SQL 预览：${error.message}`;
+          previewEl.classList.add('error');
+        }
+      };
+      form.querySelector('.col-add').addEventListener('click', () => {
+        rowsEl.insertAdjacentHTML('beforeend', createColumnRowHtml());
+        refresh();
+      });
+      rowsEl.addEventListener('click', (event) => {
+        const btn = event.target.closest('.col-remove');
+        if (!btn) return;
+        if (rowsEl.querySelectorAll('[data-col-row]').length <= 1) return toast('至少保留一个字段', 'error');
+        btn.closest('[data-col-row]').remove();
+        refresh();
+      });
+      form.addEventListener('input', refresh);
+      form.addEventListener('change', refresh);
+      refresh();
+    },
     onConfirm: async (form) => {
-      const name = formValue(form, 'name');
-      if (!/^[A-Za-z0-9_]+$/.test(name)) throw new Error('表名只能包含字母、数字和下划线');
-      const columns = form.elements.sql.value.trim() || 'id INT AUTO_INCREMENT PRIMARY KEY,\ncreated_at DATETIME DEFAULT CURRENT_TIMESTAMP';
-      await runDdl(`CREATE TABLE IF NOT EXISTS \`${name}\` (${columns}) DEFAULT CHARSET=utf8mb4`, '数据表已创建');
+      const cols = collectTableColumns(form);
+      const sql = buildCreateTableSql(formValue(form, 'name'), cols, {
+        charset: formValue(form, 'charset'), engine: formValue(form, 'engine')
+      });
+      await runDdl(sql, '数据表已创建');
       return true;
     }
   });
