@@ -9,7 +9,7 @@
 - **服务管理**：总览页卡片开关控制 PHP-CGI / Nginx / MySQL / Redis 启停（含"启动中 / 停止中"状态）；打开软件自动启动所有服务，关闭软件前自动停止所有服务。自动启动期间显示全屏遮罩，逐个展示各服务的"等待中 / 启动中 / 已启动 / 已在运行 / 启动失败"状态并禁止操作，全部就绪后才隐藏；关闭软件时同样显示停服进度遮罩，等全部服务停止后才退出。Redis 启动前会探测端口：若默认 6379 被占用或被 Windows 保留（Hyper-V/WSL2 会保留一段动态端口，导致 `bind: Permission denied`），会自动切换到可用端口（如 16379）并同步更新 `redis.conf` 与客户端连接配置，界面会提示实际端口。在卡片上点击启动 / 停止时，卡片会先显示「启动中… / 停止中…」并禁止重复点击，主进程探测确认服务真实运行 / 退出后才刷新状态并提示「已启动 / 已停止」。
 - **网站管理**：新增 / 编辑站点并自动生成 Nginx vhost，支持 PHP 通用、静态站、SPA、Laravel、ThinkPHP、WordPress、反向代理；操作列可一键「在浏览器中打开」站点，点击根目录可在资源管理器中打开；初始化数据目录后自动创建 `localhost:80` 的 PHP 探针站点。新增 / 编辑 / 保存配置 / 启用停用 / 删除站点后会自动重载 Nginx 使配置立即生效（Nginx 未运行时跳过，下次启动生效；配置有误时站点照常保存并提示重载失败）。
 - **MySQL 管理**：数据库与表浏览、描述、SQL 执行、导入导出。
-- **PHP 管理**：内置 8.3 / 8.4 双版本切换（切换后自动重启 PHP-CGI）、PHP 官方下载入口、选择 Zip 压缩包一键导入新版本、CLI 终端、常用扩展一键启停、php.ini 编辑。
+- **PHP 管理**：内置 8.3 / 8.4 / 8.5 三版本切换（切换后自动重启 PHP-CGI）、PHP 官方下载入口、选择 Zip 压缩包一键导入新版本、CLI 终端、常用扩展一键启停、php.ini 编辑。
 - **Redis 管理**：键扫描、查看、统计、增删改。
 - **界面**：无边框窗口、明暗主题、圆形细滚动条。右上角「后台运行」按钮可把窗口隐藏到系统托盘（服务继续运行），单击托盘图标或菜单「显示主界面」即可恢复，菜单「退出」会先停止所有服务再退出。
 - **单实例**：同一用户同时只允许运行一个实例。再次双击 EXE（或在开发模式再次 `npm start`）不会重复启动 runtime / 服务，而是把已有实例的主窗口恢复显示并切到前台；若已有实例还在启动阶段，会等主窗口就绪后再显示。
@@ -67,6 +67,11 @@ npm install
 | `runtime/php/8.4/php.ini-development` | 生成用户 ini 的模板 |
 | `runtime/php/8.4/ext/php_redis.dll` | Redis 扩展（8.4 NTS VS17 x64） |
 | `runtime/php/8.4/MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | PHP 8.4 依赖的 VC++ 运行库，须与 php.exe 同目录 |
+| `runtime/php/8.5/php.exe` | PHP 8.5 CLI |
+| `runtime/php/8.5/php-cgi.exe` | PHP 8.5 FastCGI，站点解析 PHP 用 |
+| `runtime/php/8.5/php.ini-development` | 生成用户 ini 的模板 |
+| `runtime/php/8.5/ext/php_redis.dll` | Redis 扩展（8.5 NTS VS17 x64） |
+| `runtime/php/8.5/MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | PHP 8.5 依赖的 VC++ 运行库，须与 php.exe 同目录 |
 | `runtime/vc-runtime/MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | VC++ 运行库母版；手动添加/导入的 PHP 版本由程序自动从此处补齐 |
 | `runtime/redis/redis-server.exe` | Redis 服务端 |
 | `runtime/redis/redis-cli.exe` | Redis 客户端，同时用于服务探测与关闭 |
@@ -80,8 +85,8 @@ npm install
 | --- | --- | --- |
 | Nginx | 1.30.8 | https://nginx.org/en/download.html → nginx/Windows 标签 |
 | MySQL | 8.4.13 | https://dev.mysql.com/downloads/mysql/ → MySQL Community Server，ZIP Archive |
-| PHP | 8.3.37 / 8.4.28 | https://windows.php.net/download/ → **NTS x64** 压缩包，保留 `php.ini-development` |
-| PHP Redis 扩展 | 6.3.0 | https://windows.php.net/downloads/pecl/releases/redis/6.3.0/ → 8.3 取 `8.3-nts-vs16-x64`、8.4 取 `8.4-nts-vs17-x64`，解压其中 `php_redis.dll` 到对应版本的 `ext/` |
+| PHP | 8.3.37 / 8.4.28 / 8.5.13 | https://windows.php.net/download/ → **NTS x64** 压缩包，保留 `php.ini-development` |
+| PHP Redis 扩展 | 6.3.0 | https://windows.php.net/downloads/pecl/releases/redis/6.3.0/ → 8.3 取 `8.3-nts-vs16-x64`、8.4/8.5 取 `8.x-nts-vs17-x64`，解压其中 `php_redis.dll` 到对应版本的 `ext/` |
 | Redis | 8.12.1 | https://github.com/redis-windows/redis-windows/releases/tag/8.12.1 → 含 MSYS DLL 的压缩包 |
 
 放置后的目录结构：
@@ -92,7 +97,8 @@ runtime/
 ├── mysql/          # bin/ 下为 mysql、mysqld、mysqldump、mysqladmin
 ├── php/
 │   ├── 8.3/        # php.exe、php-cgi.exe、php.ini-development、ext/（含 php_redis.dll）
-│   └── 8.4/        # 同上，ext/ 内放入匹配 8.4 的 php_redis.dll
+│   ├── 8.4/        # 同上，ext/ 内放入匹配 8.4 的 php_redis.dll
+│   └── 8.5/        # 同上，ext/ 内放入匹配 8.5 的 php_redis.dll
 └── redis/          # redis-server.exe、redis-cli.exe、msys-*.dll
 ```
 
@@ -233,7 +239,7 @@ npm run build:win
 PHP 管理页的"常用扩展"通过 `php:listExtensions` / `php:setExtension` 操作当前激活版本的 `php.ini`：
 
 - 启用写入 `extension=xxx`，禁用改为 `;extension=xxx`；OPcache 使用 `zend_extension=opcache`。重复配置只会保留第一条生效。
-- 只要当前版本的 `ext/` 目录中存在对应 DLL，开关就可点击（内置与导入版本一致）；Redis 扩展已内置（6.3.0，8.3/8.4 各一份）并在初始化时默认启用，若未放置 DLL 则显示"内置未提供"。
+- 只要当前版本的 `ext/` 目录中存在对应 DLL，开关就可点击（内置与导入版本一致）；Redis 扩展已内置（6.3.0，8.3/8.4/8.5 各一份）并在初始化时默认启用，若未放置 DLL 则显示"内置未提供"。
 - 修改后如果 PHP-CGI 正在运行，会自动重启使配置立即生效；同时刷新下方 php.ini 编辑器内容。
 
 ### PHP 官方下载与压缩包导入
@@ -246,7 +252,7 @@ PHP 管理页顶部提供「官方下载」按钮（提示文字中的链接同�
 
 1. 校验 ZIP 文件头，优先用系统 PowerShell `Expand-Archive` 解压，失败时回退到 `tar.exe`；
 2. 在解压结果中查找同时含 `php.exe` 与 `php-cgi.exe` 的最浅目录，执行 `php -v` 解析真实版本号；
-3. 将目录移动到用户所选工作目录的 `runtime/php/php-<版本>-<随机码>/`，与内置 8.3 / 8.4 并列；运行时整体更新时会自动保留这些导入版本；
+3. 将目录移动到用户所选工作目录的 `runtime/php/php-<版本>-<随机码>/`，与内置 8.3 / 8.4 / 8.5 并列；运行时整体更新时会自动保留这些导入版本；
 4. 用压缩包自带的 `php.ini-development` 生成独立 ini，修正 `extension_dir`、`date.timezone`、`session.save_path`、`upload_tmp_dir`，并按 `ext/` 中实际存在的 DLL 启用常用扩展（mysqli、pdo_mysql、mbstring、curl、openssl、intl、gd）；旧版导入留下的 ini 会在启动或切换版本时自动修复；
 5. 以 `source: "imported"` 注册到 `<数据目录>/config/app.json` 的 `php.versions`，界面版本列表立即刷新；**不会自动切换当前激活版本**，避免打断正在运行的站点。
 
@@ -301,7 +307,7 @@ sh build/install-git-hooks.sh
 
 **改了代码但 EXE 没变化**：需要重新执行 `npm run build:win`。便携版缓存按内容哈希失效，重新构建后首次启动会重新解压一次。
 
-**导入的 PHP 存在哪里**：`<工作目录>/runtime/php/php-<版本>-<随机码>/`，与内置 8.3 / 8.4 同级；配置文件在 `<工作目录>/config/app.json` 的 `php.versions`（`source: "imported"`）。删除版本只会移除配置，不会删除该目录，可手动清理。
+**导入的 PHP 存在哪里**：`<工作目录>/runtime/php/php-<版本>-<随机码>/`，与内置 8.3 / 8.4 / 8.5 同级；配置文件在 `<工作目录>/config/app.json` 的 `php.versions`（`source: "imported"`）。删除版本只会移除配置，不会删除该目录，可手动清理。
 
 **想恢复首启向导**：删除 `%APPDATA%/PHP集成开发环境/setup.json`（不会删除数据目录）。如果只是换一个工作目录，无需删除该文件，用左下角「重新设置」即可。
 

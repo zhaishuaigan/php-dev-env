@@ -103,6 +103,14 @@ function runtimeInfo(rootDir) {
         phpCgiPath: bundledExecutable(rootDir, 'php-cgi', ['php', '8.4', 'php-cgi.exe']),
         iniPathTemplate: 'php-8.4.ini',
         version: '8.4.28'
+      },
+      {
+        id: 'php-8.5',
+        name: 'PHP 8.5.13（内置）',
+        phpPath: bundledExecutable(rootDir, 'php', ['php', '8.5', 'php.exe']),
+        phpCgiPath: bundledExecutable(rootDir, 'php-cgi', ['php', '8.5', 'php-cgi.exe']),
+        iniPathTemplate: 'php-8.5.ini',
+        version: '8.5.13'
       }
     ],
     redis: {
@@ -433,6 +441,12 @@ function mergeDefaults(config, rootDir) {
       ...(seedBuiltin ? { executable: base.redis.executable } : {})
     }
   };
+  // 新增内置 PHP 版本（如 8.5）升级后要出现在老配置的列表中；
+  // 按 id 补齐缺失的内置版本，不覆盖用户已导入的版本与激活选择。
+  for (const builtin of base.php.versions) {
+    if (merged.php.versions.some((item) => item.id === builtin.id)) continue;
+    merged.php.versions.push({ ...builtin });
+  }
   remapConfigRuntimePaths(merged, rootDir);
   return merged;
 }
