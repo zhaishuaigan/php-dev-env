@@ -1307,7 +1307,7 @@ async function runSqlQuery(sql, options = {}) {
     state.mysql.querying = true;
     $('#sql-run').disabled = true;
     $('#sql-pagination').classList.toggle('is-loading', partial);
-    if (partial) showResultLoading(previous.columns.length + (previous.editable ? 1 : 0));
+    if (partial) showResultLoading(previous.columns.length + (previous.editable ? 1 : 0), page);
     else $('#sql-result').innerHTML = '<div class="empty">查询中…</div>';
     const data = await call('mysql:queryPage', {
       sql,
@@ -1345,7 +1345,7 @@ function sameColumns(a, b) {
 }
 
 // 翻页/排序期间只替换 tbody 内容，保留表头 DOM 与滚动位置。
-function showResultLoading(colspan) {
+function showResultLoading(colspan, page) {
   const wrap = $('#sql-result');
   const tbody = wrap?.querySelector('tbody');
   if (!tbody) return;
@@ -1354,6 +1354,9 @@ function showResultLoading(colspan) {
   const scrollTop = wrap.scrollTop;
   tbody.innerHTML = `<tr class="result-loading-row"><td colspan="${Math.max(1, colspan)}" style="height:${height}px"><span class="result-loading-spinner"></span>数据加载中…</td></tr>`;
   wrap.scrollTop = scrollTop;
+  // 分页栏立即显示目标页，避免加载期间仍是旧页码。
+  const position = $('#sql-pagination .pagination-position');
+  if (position) position.textContent = `第 ${page} 页 · 加载中…`;
 }
 
 function buildResultBodyHtml(result) {
@@ -1423,6 +1426,8 @@ function renderSqlResult(result, context = {}) {
   if (partial) {
     $('#sql-result tbody').innerHTML = buildResultBodyHtml(next);
     updateResultHeaderSort(next);
+    // 局部刷新时也要同步分页栏的页码/按钮状态。
+    renderPaginationBar(next);
   } else {
     renderResultTable();
   }
