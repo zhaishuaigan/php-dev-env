@@ -621,8 +621,10 @@ ipcMain.handle('php:selectArchive', async () => {
 ipcMain.handle('php:importArchive', async (event, payload = {}) => {
   const rootDir = requireRoot();
   const installRoot = configStore.importedPhpDir(rootDir);
-  return services.importPhpArchive(rootDir, payload.archivePath, installRoot, (message) => {
-    if (!event.sender.isDestroyed()) event.sender.send('php:importProgress', { message });
+  return services.importPhpArchive(rootDir, payload.archivePath, installRoot, (progress) => {
+    if (event.sender.isDestroyed()) return;
+    const data = typeof progress === 'string' ? { message: progress } : (progress || {});
+    event.sender.send('php:importProgress', data);
   });
 });
 ipcMain.handle('php:removeVersion', async (event, payload) => services.removePhpVersion(requireRoot(), payload.id));

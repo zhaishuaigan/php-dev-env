@@ -240,7 +240,9 @@ PHP 管理页的"常用扩展"通过 `php:listExtensions` / `php:setExtension` �
 
 PHP 管理页顶部提供「官方下载」按钮（提示文字中的链接同样可点），通过 `app:openUrl` 在默认浏览器打开 `https://windows.php.net/download/`。建议选择 **Windows NTS x64 Zip** 包，解压结构与官方一致即可。
 
-点击「导入压缩包」选择本地 `.zip` 后，`php:importArchive` 会：
+点击「导入压缩包」并在文件对话框选中 `.zip` 后，会立即弹出**导入进度窗口**：显示压缩包文件名、总进度百分比，以及「校验压缩包 → 解压文件 → 识别 PHP 版本 → 安装并生成配置 → 完成」五个阶段的实时状态。后端通过 `php:importProgress` 推送 `{ phase, message, percent }` 结构化进度，导入期间遮罩禁止误操作；成功后短暂停留后自动关闭，失败时窗口内显示具体原因并可手动关闭。
+
+`php:importArchive` 随后会：
 
 1. 校验 ZIP 文件头，优先用系统 PowerShell `Expand-Archive` 解压，失败时回退到 `tar.exe`；
 2. 在解压结果中查找同时含 `php.exe` 与 `php-cgi.exe` 的最浅目录，执行 `php -v` 解析真实版本号；

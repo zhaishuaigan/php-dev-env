@@ -803,8 +803,15 @@ async function detectPhpBanner(phpPath) {
 }
 
 async function importPhpArchive(rootDir, archivePath, installRoot, onProgress) {
-  const report = (message) => {
-    if (typeof onProgress === 'function') onProgress(message);
+  // 进度统一为结构化数据：{ phase, message, percent }，供导入进度窗口分阶段展示。
+  // 兼容旧的字符串调用方式。
+  const report = (progress) => {
+    if (typeof onProgress !== 'function') return;
+    if (typeof progress === 'string') {
+      onProgress({ message: progress });
+      return;
+    }
+    onProgress(progress);
   };
   const file = String(archivePath || '').trim();
   if (!file) throw new Error('请选择 PHP 压缩包');
@@ -823,15 +830,16 @@ async function importPhpArchive(rootDir, archivePath, installRoot, onProgress) {
     throw new Error('文件格式不正确，请选择 PHP 官网下载的 .zip 压缩包');
   }
 
+  report({ phase: 'verify', message: '压缩包校验通过', percent: 10 });
   const baseDir = installRoot || configStore.importedPhpDir(rootDir);
   configStore.ensureDir(baseDir);
   const tempDir = path.join(baseDir, `.import-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
 
   try {
-    report('正在解压 PHP 压缩包…');
+    report({ phase: 'extract', message: '正在解压 PHP 压缩包…', percent: 25 });
     const method = await extractZipArchive(file, tempDir);
 
-    report('正在识别 PHP 版本…');
+    report({ phase: 'detect', message: '正在识别 PHP 版本…', percent: 65 });
     const phpDir = findPhpDirectory(tempDir);
     if (!phpDir) {
       throw new Error('压缩包中未找到 php.exe 与 php-cgi.exe，请确认下载的是 PHP Windows 官方 Zip 包');
@@ -849,7 +857,7 @@ async function importPhpArchive(rootDir, archivePath, installRoot, onProgress) {
       throw new Error(`该 PHP 版本已导入：${alreadyImported.name}（如需更换请先删除旧版本）`);
     }
 
-    report('正在安装 PHP 并生成配置…');
+    report({ phase: 'install', message: '正在安装 PHP 并生成配置…', percent: 85 });
     const suffix = Math.random().toString(36).slice(2, 8);
     const targetDir = path.join(baseDir, `php-${version}-${suffix}`);
     if (fs.existsSync(targetDir)) throw new Error('目标目录已存在，请重试');
@@ -876,7 +884,7 @@ async function importPhpArchive(rootDir, archivePath, installRoot, onProgress) {
     // 用压缩包自带的 php.ini-development 生成独立 ini；目录与路径均指向导入后的实际位置。
     configStore.preparePhpIni(imported, rootDir);
     await addPhpVersion(rootDir, imported);
-    report('导入完成');
+    report({ phase: 'done', message: '导入完成', percent: 100 });
     return { version: imported, method, iniPath: imported.iniPath, phpDir: targetDir };
   } finally {
     try {

@@ -1212,6 +1212,126 @@ async function handleTableAction(action) {
 
 /* ------------------------------ PHP ------------------------------ */
 
+// 导入 PHP 压缩包时的进度窗口：选择文件后立即弹出，按后端分阶段进度更新。
+const PHP_IMPORT_STEPS = [
+  { key: 'verify', label: '校验压缩包' },
+  { key: 'extract', label: '解压文件' },
+  { key: 'detect', label: '识别 PHP 版本' },
+  { key: 'install', label: '安装并生成配置' },
+  { key: 'done', label: '完成' }
+];
+
+function showPhpImportDialog(archivePath) {
+  closePhpImportDialog();
+  const fileName = String(archivePath || '').split(/[\\/]/).pop() || 'PHP 压缩包';
+  const overlay = document.createElement('div');
+  overlay.id = 'php-import-overlay';
+  overlay.className = 'php-import-overlay';
+  overlay.innerHTML = `
+    <div class="php-import-card">
+      <div class="startup-spinner"></div>
+      <h2>正在导入 PHP</h2>
+      <p class="muted php-import-file" id="php-import-file">${esc(fileName)}</p>
+      <div class="php-import-progress-row">
+        <div class="php-import-track"><div class="php-import-fill" id="php-import-fill"></div></div>
+        <span class="php-import-percent" id="php-import-percent">0%</span>
+      </div>
+      <p class="php-import-message" id="php-import-message">准备导入…</p>
+      <div class="php-import-steps" id="php-import-steps">
+        ${PHP_IMPORT_STEPS.map((step) => `
+          <div class="php-import-step pending" data-step="${step.key}">
+            <span class="php-import-step-dot"></span>
+            <span class="php-import-step-label">${esc(step.label)}</span>
+            <span class="php-import-step-state">等待</span>
+          </div>`).join('')}
+      </div>
+      <div class="php-import-error hidden" id="php-import-error"></div>
+      <div class="php-import-actions hidden" id="php-import-actions">
+        <button class="btn btn-primary" id="php-import-close" type="button">关闭</button>
+      </div>
+      <p class="muted small php-import-tip">导入过程可能需要几十秒，请勿关闭软件</p>
+    </div>`;
+  document.body.appendChild(overlay);
+}
+
+function updatePhpImportDialog(payload = {}) {
+  const overlay = $('#php-import-overlay');
+  if (!overlay) return;
+  const message = typeof payload === 'string' ? payload : (payload.message || '');
+  const phase = payload.phase;
+  const percent = Number.isFinite(payload.percent)
+    ? Math.max(0, Math.min(100, payload.percent))
+    : null;
+
+  if (message) {
+    const messageEl = $('#php-import-message');
+    if (messageEl) messageEl.textContent = message;
+  }
+  if (percent !== null) {
+    const fill = $('#php-import-fill');
+    const label = $('#php-import-percent');
+    if (fill) fill.style.width = `${percent}%`;
+    if (label) label.textContent = `${percent}%`;
+  }
+
+  const activeIndex = PHP_IMPORT_STEPS.findIndex((step) => step.key === phase);
+  if (activeIndex < 0) return;
+  PHP_IMPORT_STEPS.forEach((step, index) => {
+    const row = $(`#php-import-steps .php-import-step[data-step="${step.key}"]`);
+    if (!row) return;
+    const state = row.querySelector('.php-import-step-state');
+    row.classList.remove('pending', 'active', 'done');
+    if (index < activeIndex) {
+      row.classList.add('done');
+      if (state) state.textContent = '完成';
+    } else if (index === activeIndex) {
+      const finished = phase === 'done';
+      row.classList.add(finished ? 'done' : 'active');
+      if (state) state.textContent = finished ? '完成' : '进行中';
+    } else {
+      row.classList.add('pending');
+      if (state) state.textContent = '等待';
+    }
+  });
+}
+
+function failPhpImportDialog(message) {
+  const overlay = $('#php-import-overlay');
+  if (!overlay) return;
+  const spinner = overlay.querySelector('.startup-spinner');
+  if (spinner) spinner.classList.add('failed');
+  const messageEl = $('#php-import-message');
+  if (messageEl) messageEl.textContent = '导入失败';
+  const errorEl = $('#php-import-error');
+  if (errorEl) {
+    errorEl.textContent = message || '未知错误';
+    errorEl.classList.remove('hidden');
+  }
+  const actions = $('#php-import-actions');
+  if (actions) actions.classList.remove('hidden');
+  const close = $('#php-import-close');
+  if (close) close.addEventListener('click', () => closePhpImportDialog());
+}
+
+function finishPhpImportDialog() {
+  const overlay = $('#php-import-overlay');
+  if (!overlay) return Promise.resolve();
+  updatePhpImportDialog({ phase: 'done', message: '导入完成', percent: 100 });
+  const spinner = overlay.querySelector('.startup-spinner');
+  if (spinner) spinner.classList.add('done');
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      closePhpImportDialog();
+      resolve();
+    }, 700);
+  });
+}
+
+function closePhpImportDialog() {
+  const overlay = $('#php-import-overlay');
+  if (overlay) overlay.remove();
+}
+
 function bindPhpEvents() {
   const openOfficialDownload = async () => {
     try {
@@ -1223,7 +1343,9 @@ function bindPhpEvents() {
   $('#php-download').addEventListener('click', openOfficialDownload);
   $('#php-download-link').addEventListener('click', openOfficialDownload);
 
-  window.stackdesk.onPhpImportProgress?.(({ message }) => {
+  window.stackdesk.onPhpImportProgress?.((payload) => {
+    updatePhpImportDialog(payload);
+    const message = typeof payload === 'string' ? payload : (payload?.message || '');
     setStatus('#php-import-status', message || '');
   });
   $('#php-import').addEventListener('click', async () => {
@@ -1233,11 +1355,14 @@ function bindPhpEvents() {
       if (!archivePath) return;
       button.disabled = true;
       setStatus('#php-import-status', '准备导入…');
+      showPhpImportDialog(archivePath);
       const result = await call('php:importArchive', { archivePath });
+      await finishPhpImportDialog();
       setStatus('#php-import-status', '');
       toast(`已导入 ${result.version.name}，可在版本列表中切换`);
       await loadPhp();
     } catch (error) {
+      failPhpImportDialog(error.message);
       setStatus('#php-import-status', '', false);
       toast(error.message, 'error');
     } finally {
