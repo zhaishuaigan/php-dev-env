@@ -10,8 +10,11 @@ const state = {
   sites: [],
   mysql: {
     databases: [],
-    tables: [],
+    tablesByDb: {},      // { [dbName]: string[] } 每个数据库的表列表，展开时按需加载
+    expandedDbs: {},     // { [dbName]: true } 树中已展开的数据库
+    tables: [],          // 兼容旧代码：当前选中库的表列表
     selectedDb: '',
+    selectedTable: '',
     result: null
   },
   redis: {
@@ -401,7 +404,7 @@ function openSwitchRootModal() {
       // 清空依赖旧目录的缓存状态，避免展示旧站点/数据库
       state.services = {};
       state.servicePending = {};
-      state.mysql = { databases: [], tables: [], selectedDb: '', result: null };
+      state.mysql = { databases: [], tables: [], tablesByDb: {}, expandedDbs: {}, selectedDb: '', selectedTable: '', result: null };
       state.redis = { keys: [], selectedKey: '' };
       // 启动页已完成初始化与服务自启，直接渲染结果，不再显示应用内遮罩。
       await enterApp(result.bootResult);
@@ -935,16 +938,14 @@ function bindMysqlEvents() {
 
   $('#mysql-refresh').addEventListener('click', () => loadMysqlMetadata().catch((error) => setStatus('#mysql-connection-status', error.message, true)));
 
-  $('#database-list').addEventListener('click', async (event) => {
-    const button = event.target.closest('button[data-db]');
-    if (!button) return;
-    await selectDatabase(button.dataset.db);
-  });
-
-  $('#table-list').addEventListener('click', async (event) => {
-    const button = event.target.closest('button[data-table]');
-    if (!button) return;
-    await selectTable(button.dataset.table);
+  $('#mysql-tree').addEventListener('click', async (event) => {
+    const tableButton = event.target.closest('button[data-table]');
+    if (tableButton) {
+      await selectTable(tableButton.dataset.table, tableButton.dataset.db);
+      return;
+    }
+    const dbButton = event.target.closest('button[data-db]');
+    if (dbButton) await toggleDatabase(dbButton.dataset.db);
   });
 
   $('#mysql-results-info').addEventListener('click', async (event) => {
@@ -1051,80 +1052,152 @@ async function loadMysqlMetadata() {
   setStatus('#mysql-connection-status', '正在连接...');
   state.mysql.databases = await call('mysql:listDatabases', { config });
   setStatus('#mysql-connection-status', `已发现 ${state.mysql.databases.length} 个数据库`);
-  renderDatabases();
+  // 清理已不存在的库缓存与展开状态
+  for (const db of Object.keys(state.mysql.tablesByDb)) {
+    if (!state.mysql.databases.includes(db)) {
+      delete state.mysql.tablesByDb[db];
+      delete state.mysql.expandedDbs[db];
+    }
+  }
+  renderMysqlTree();
   if (state.mysql.selectedDb && state.mysql.databases.includes(state.mysql.selectedDb)) {
-    await loadTables();
+    // 刷新所有已展开库的表列表
+    for (const db of Object.keys(state.mysql.expandedDbs)) {
+      if (state.mysql.databases.includes(db)) await loadTables(db);
+    }
+    // 选中的表若已不存在则清空
+    if (state.mysql.selectedTable && !(state.mysql.tablesByDb[state.mysql.selectedDb] || []).includes(state.mysql.selectedTable)) {
+      state.mysql.selectedTable = '';
+      renderTableInfo();
+    }
   } else {
     state.mysql.selectedDb = '';
-    state.mysql.tables = [];
-    renderTables();
+    state.mysql.selectedTable = '';
     renderCurrentDb();
+    renderTableInfo();
   }
 }
 
-function renderDatabases() {
-  $('#database-list').innerHTML = state.mysql.databases.length
-    ? state.mysql.databases.map((db) => `
-        <button class="list-item ${db === state.mysql.selectedDb ? 'active' : ''}" data-db="${esc(db)}">
-          <span>${esc(db)}</span><span class="tag">DB</span>
+// 树状菜单：数据库节点可展开显示其表，表节点点击后显示表数据。
+function renderMysqlTree() {
+  const host = $('#mysql-tree');
+  if (!state.mysql.databases.length) {
+    host.innerHTML = '<div class="empty">暂无数据库</div>';
+    return;
+  }
+  host.innerHTML = state.mysql.databases.map((db) => {
+    const expanded = Boolean(state.mysql.expandedDbs[db]);
+    const tables = state.mysql.tablesByDb[db] || [];
+    const children = expanded
+      ? `<div class="tree-children">${
+          tables.length
+            ? tables.map((table) => `
+                <button class="tree-item tree-table ${db === state.mysql.selectedDb && table === state.mysql.selectedTable ? 'active' : ''}" data-db="${esc(db)}" data-table="${esc(table)}" type="button">
+                  <span class="tree-glyph">▤</span><span class="tree-name">${esc(table)}</span>
+                </button>
+              `).join('')
+            : '<div class="tree-empty">暂无数据表</div>'
+        }</div>`
+      : '';
+    return `
+      <div class="tree-group">
+        <button class="tree-item tree-db ${expanded ? 'active' : ''}" data-db="${esc(db)}" type="button">
+          <span class="tree-caret ${expanded ? 'open' : ''}">▶</span>
+          <span class="tree-glyph">▦</span>
+          <span class="tree-name">${esc(db)}</span>
+          <span class="tag">${tables.length || ''}</span>
         </button>
-      `).join('')
-    : '<div class="empty">暂无数据库</div>';
-}
-
-function renderTables() {
-  $('#table-list').innerHTML = state.mysql.tables.length
-    ? state.mysql.tables.map((table) => `
-        <button class="list-item" data-table="${esc(table)}">
-          <span>${esc(table)}</span><span class="tag">TABLE</span>
-        </button>
-      `).join('')
-    : '<div class="empty">暂无数据表</div>';
+        ${children}
+      </div>`;
+  }).join('');
 }
 
 function renderCurrentDb() {
   $('#mysql-current-db').textContent = state.mysql.selectedDb || '未选择数据库';
 }
 
-async function selectDatabase(database) {
-  state.mysql.selectedDb = database;
-  renderDatabases();
-  renderCurrentDb();
-  await loadTables();
-  $('#sql-editor').value = `SELECT * FROM \`${state.mysql.tables[0] || 'table_name'}\` LIMIT 20;`;
-}
-
-async function loadTables() {
-  if (!state.mysql.selectedDb) {
-    state.mysql.tables = [];
-    renderTables();
+// 节点下方的操作区：显示当前表及数据/结构切换、表管理操作。
+function renderTableInfo() {
+  const { selectedDb: db, selectedTable: table } = state.mysql;
+  if (!db || !table) {
+    $('#mysql-results-info').innerHTML = '点击数据库展开表，点击表名查看表数据';
     return;
   }
-  state.mysql.tables = await call('mysql:listTables', {
-    database: state.mysql.selectedDb,
-    config: readMysqlConfig()
-  });
-  renderTables();
-  $('#mysql-results-info').innerHTML = `当前数据库：<strong>${esc(state.mysql.selectedDb)}</strong>，共 ${state.mysql.tables.length} 张表`;
-}
-
-async function selectTable(table) {
-  const result = await call('mysql:describeTable', {
-    database: state.mysql.selectedDb,
-    table,
-    config: readMysqlConfig()
-  });
-  renderSqlResult(result);
-  $('#sql-summary').textContent = `表结构 · ${table}`;
   $('#mysql-results-info').innerHTML = `
-    <strong>${esc(table)}</strong>
+    <strong>${esc(db)}.${esc(table)}</strong>
     <div class="row-actions" style="margin-top:10px">
+      <button class="mini-btn" data-table-action="data">表数据</button>
+      <button class="mini-btn" data-table-action="structure">表结构</button>
       <button class="mini-btn" data-table-action="rename">重命名</button>
       <button class="mini-btn" data-table-action="truncate">清空数据</button>
       <button class="mini-btn" data-table-action="drop">删除表</button>
     </div>
   `;
+}
+
+// 点击数据库节点：展开（首次展开时加载表并设为当前库）/ 折叠。
+async function toggleDatabase(database) {
+  if (state.mysql.expandedDbs[database]) {
+    delete state.mysql.expandedDbs[database];
+    renderMysqlTree();
+    return;
+  }
+  await selectDatabase(database);
+}
+
+async function selectDatabase(database) {
+  state.mysql.selectedDb = database;
+  state.mysql.expandedDbs[database] = true;
+  state.mysql.selectedTable = '';
+  renderMysqlTree();
+  renderCurrentDb();
+  renderTableInfo();
+  await loadTables(database);
+  const first = state.mysql.tablesByDb[database]?.[0] || 'table_name';
+  $('#sql-editor').value = `SELECT * FROM \`${first}\` LIMIT 20;`;
+}
+
+async function loadTables(database = state.mysql.selectedDb) {
+  if (!database) return;
+  const tables = await call('mysql:listTables', {
+    database,
+    config: readMysqlConfig()
+  });
+  state.mysql.tablesByDb[database] = tables;
+  if (database === state.mysql.selectedDb) state.mysql.tables = tables;
+  renderMysqlTree();
+}
+
+// 点击表节点：查询并显示表数据（SELECT * LIMIT 20）。
+async function selectTable(table, database = state.mysql.selectedDb) {
+  if (!database) return toast('请先选择数据库', 'error');
+  state.mysql.selectedDb = database;
   state.mysql.selectedTable = table;
+  renderMysqlTree();
+  renderCurrentDb();
+  await showTableData(database, table);
+}
+
+async function showTableData(database, table) {
+  const result = await call('mysql:query', {
+    sql: `SELECT * FROM \`${table}\` LIMIT 20`,
+    database,
+    config: readMysqlConfig()
+  });
+  $('#sql-editor').value = `SELECT * FROM \`${table}\` LIMIT 20;`;
+  renderSqlResult(result);
+  $('#sql-summary').textContent = `表数据 · ${database}.${table}`;
+  renderTableInfo();
+}
+
+async function showTableStructure(database, table) {
+  const result = await call('mysql:describeTable', {
+    database,
+    table,
+    config: readMysqlConfig()
+  });
+  renderSqlResult(result);
+  $('#sql-summary').textContent = `表结构 · ${table}`;
 }
 
 function renderSqlResult(result) {
@@ -1163,6 +1236,10 @@ function openCreateDatabaseModal() {
       if (!/^[A-Za-z0-9_]+$/.test(name)) throw new Error('数据库名称只能包含字母、数字和下划线');
       await runDdl(`CREATE DATABASE IF NOT EXISTS \`${name}\` DEFAULT CHARACTER SET utf8mb4`, '数据库已创建');
       state.mysql.selectedDb = name;
+      state.mysql.expandedDbs[name] = true;
+      await loadTables(name);
+      renderMysqlTree();
+      renderCurrentDb();
       return true;
     }
   });
@@ -1193,7 +1270,16 @@ function openCreateTableModal() {
 
 async function handleTableAction(action) {
   const table = state.mysql.selectedTable;
-  if (!table || !state.mysql.selectedDb) return toast('请先选择数据表', 'error');
+  const database = state.mysql.selectedDb;
+  if (!table || !database) return toast('请先选择数据表', 'error');
+  if (action === 'data') {
+    await showTableData(database, table);
+    return;
+  }
+  if (action === 'structure') {
+    await showTableStructure(database, table);
+    return;
+  }
   if (action === 'rename') {
     await showModal({
       title: '重命名数据表',

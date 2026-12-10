@@ -965,6 +965,97 @@ tbody tr:hover {
   height: 180px;
 }
 
+/* MySQL 数据库/数据表树状菜单 */
+.side-panel .db-tree {
+  height: auto;
+  min-height: 320px;
+  max-height: 62vh;
+  padding: 6px 0;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.tree-group + .tree-group {
+  border-top: 1px solid var(--line);
+}
+
+.tree-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-soft);
+  padding: 8px 10px;
+  text-align: left;
+  font-size: 12px;
+  font-family: var(--mono);
+}
+
+.tree-item:hover,
+.tree-item.active {
+  background: var(--panel-3);
+  color: var(--text);
+}
+
+.tree-db {
+  font-weight: 600;
+}
+
+.tree-caret {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  font-size: 9px;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+
+.tree-caret.open {
+  transform: rotate(90deg);
+}
+
+.tree-glyph {
+  flex: none;
+  color: var(--accent);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.tree-table .tree-glyph {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-children {
+  padding-left: 26px;
+  border-left: 1px solid var(--line);
+  margin-left: 15px;
+}
+
+.tree-table {
+  padding-left: 8px;
+}
+
+.tree-empty {
+  padding: 8px 10px 8px 18px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .list-box {
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);

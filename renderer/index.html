@@ -219,11 +219,15 @@
 
           <div class="mysql-layout">
             <div class="panel side-panel">
-              <div class="panel-head"><h2>数据库</h2><button id="db-add" class="text-btn" type="button">新建</button></div>
-              <div id="database-list" class="list-box"></div>
-              <div class="panel-head spaced"><h2>数据表</h2><button id="table-add" class="text-btn" type="button">新建</button></div>
-              <div id="table-list" class="list-box"></div>
-              <div id="mysql-results-info" class="muted small box-note">选择数据库后可管理表</div>
+              <div class="panel-head">
+                <h2>数据库 / 数据表</h2>
+                <div class="head-actions">
+                  <button id="db-add" class="text-btn" type="button">新建库</button>
+                  <button id="table-add" class="text-btn" type="button">新建表</button>
+                </div>
+              </div>
+              <div id="mysql-tree" class="list-box db-tree"></div>
+              <div id="mysql-results-info" class="muted small box-note">点击数据库展开表，点击表名查看表数据</div>
             </div>
 
             <div class="panel sql-panel">
