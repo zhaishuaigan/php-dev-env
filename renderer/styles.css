@@ -1178,12 +1178,15 @@ th.sortable:active {
 .pagination-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
-  flex: 0 0 auto;
-  flex-wrap: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 
-/* 按钮与下拉框固定单行，避免空间不足时文字被挤成竖排。 */
+/* 按钮与下拉框自身不换行，但整组可在容器不足时换行，避免挤出面板。 */
 .pagination-actions .mini-btn,
 .pagination-actions .pagination-size {
   flex: 0 0 auto;
@@ -1204,6 +1207,7 @@ th.sortable:active {
   color: var(--text-soft);
   padding: 4px 6px;
   font-size: 12px;
+  max-width: 100px;
 }
 
 .mini-btn:disabled {
