@@ -59,17 +59,17 @@ npm install
 | `runtime/mysql/bin/MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | MySQL 依赖的 VC++ 2015-2022 运行库（x64），须与 mysqld.exe 同目录 |
 | `runtime/php/8.3/php.exe` | PHP 8.3 CLI |
 | `runtime/php/8.3/php-cgi.exe` | PHP 8.3 FastCGI，站点解析 PHP 用 |
-| `runtime/php/8.3/php.ini-development` | 生成用户 ini 的模板 |
+| `runtime/php/8.3/php.ini-development` | 生成用户 ini 的模板，生成的 `php.ini` 也放在本目录 |
 | `runtime/php/8.3/ext/php_redis.dll` | Redis 扩展（8.3 NTS VS16 x64） |
 | `runtime/php/8.3/MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | PHP 8.3 依赖的 VC++ 运行库，须与 php.exe 同目录 |
 | `runtime/php/8.4/php.exe` | PHP 8.4 CLI |
 | `runtime/php/8.4/php-cgi.exe` | PHP 8.4 FastCGI，站点解析 PHP 用 |
-| `runtime/php/8.4/php.ini-development` | 生成用户 ini 的模板 |
+| `runtime/php/8.4/php.ini-development` | 生成用户 ini 的模板，生成的 `php.ini` 也放在本目录 |
 | `runtime/php/8.4/ext/php_redis.dll` | Redis 扩展（8.4 NTS VS17 x64） |
 | `runtime/php/8.4/MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | PHP 8.4 依赖的 VC++ 运行库，须与 php.exe 同目录 |
 | `runtime/php/8.5/php.exe` | PHP 8.5 CLI |
 | `runtime/php/8.5/php-cgi.exe` | PHP 8.5 FastCGI，站点解析 PHP 用 |
-| `runtime/php/8.5/php.ini-development` | 生成用户 ini 的模板 |
+| `runtime/php/8.5/php.ini-development` | 生成用户 ini 的模板，生成的 `php.ini` 也放在本目录 |
 | `runtime/php/8.5/ext/php_redis.dll` | Redis 扩展（8.5 NTS VS17 x64） |
 | `runtime/php/8.5/MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | PHP 8.5 依赖的 VC++ 运行库，须与 php.exe 同目录 |
 | `runtime/vc-runtime/MSVCP140.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll` | VC++ 运行库母版；手动添加/导入的 PHP 版本由程序自动从此处补齐 |
@@ -96,13 +96,13 @@ runtime/
 ├── nginx/          # nginx.exe、conf/mime.types 等
 ├── mysql/          # bin/ 下为 mysql、mysqld、mysqldump、mysqladmin
 ├── php/
-│   ├── 8.3/        # php.exe、php-cgi.exe、php.ini-development、ext/（含 php_redis.dll）
+│   ├── 8.3/        # php.exe、php-cgi.exe、php.ini-development、生成的 php.ini、ext/（含 php_redis.dll）
 │   ├── 8.4/        # 同上，ext/ 内放入匹配 8.4 的 php_redis.dll
 │   └── 8.5/        # 同上，ext/ 内放入匹配 8.5 的 php_redis.dll
 └── redis/          # redis-server.exe、redis-cli.exe、msys-*.dll
 ```
 
-> 更换版本时需同步修改 `main/config.js` 的 `runtimeInfo()`：Nginx/MySQL/Redis 的 `version` 字符串、PHP 的 `id`/`name`/`iniPathTemplate`。PHP 目录名由 `id` 去掉 `php-` 前缀推导（如 `php-8.4` → `runtime/php/8.4`）。
+> 更换版本时需同步修改 `main/config.js` 的 `runtimeInfo()`：Nginx/MySQL/Redis 的 `version` 字符串、PHP 的 `id`/`name`。PHP 目录名由 `id` 去掉 `php-` 前缀推导（如 `php-8.4` → `runtime/php/8.4`），生成的用户 `php.ini` 直接放在该版本目录。
 
 ### 3. 校验并启动
 
@@ -253,7 +253,7 @@ PHP 管理页顶部提供「官方下载」按钮（提示文字中的链接同�
 1. 校验 ZIP 文件头，优先用系统 PowerShell `Expand-Archive` 解压，失败时回退到 `tar.exe`；
 2. 在解压结果中查找同时含 `php.exe` 与 `php-cgi.exe` 的最浅目录，执行 `php -v` 解析真实版本号；
 3. 将目录移动到用户所选工作目录的 `runtime/php/php-<版本>-<随机码>/`，与内置 8.3 / 8.4 / 8.5 并列；运行时整体更新时会自动保留这些导入版本；
-4. 用压缩包自带的 `php.ini-development` 生成独立 ini，修正 `extension_dir`、`date.timezone`、`session.save_path`、`upload_tmp_dir`，并按 `ext/` 中实际存在的 DLL 启用常用扩展（mysqli、pdo_mysql、mbstring、curl、openssl、intl、gd）；旧版导入留下的 ini 会在启动或切换版本时自动修复；
+4. 用压缩包自带的 `php.ini-development` 生成独立 ini（写入该版本目录的 `php.ini`），修正 `extension_dir`、`date.timezone`、`session.save_path`、`upload_tmp_dir`，并按 `ext/` 中实际存在的 DLL 启用常用扩展（mysqli、pdo_mysql、mbstring、curl、openssl、intl、gd）；旧版导入留下的 ini 会在启动或切换版本时自动修复；
 5. 以 `source: "imported"` 注册到 `<数据目录>/config/app.json` 的 `php.versions`，界面版本列表立即刷新；**不会自动切换当前激活版本**，避免打断正在运行的站点。
 
 同名/同压缩包重复导入会给出明确提示，需先删除旧版本。旧版放在 `%APPDATA%/PHP集成开发环境/php-versions/` 或 `%TEMP%/php-ide-versions/` 的导入版本会在启动时自动迁移到工作目录 `runtime/php/`，并同步修正配置与 `extension_dir`。导入版本与内置版本一样支持「测试 / 切换 / 删除」，CLI 启动器和 PHP-CGI 会自动指向新路径；CLI 启动器会带 `-c <iniPath>`，所以 `php -m` 与探针看到的是同一套扩展。若官方包未附带 Redis DLL，扩展面板中 Redis 会显示"内置未提供"，需要手动放入与 PHP 版本/编译器匹配的 `php_redis.dll`（例如 8.6 VS18 需要专门编译的 8.6-nts-vs18 版本）。

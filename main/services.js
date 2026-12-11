@@ -1070,7 +1070,7 @@ async function importPhpArchive(rootDir, archivePath, installRoot, onProgress) {
       name,
       phpPath: path.join(targetDir, executable),
       phpCgiPath: path.join(targetDir, process.platform === 'win32' ? 'php-cgi.exe' : 'php-cgi'),
-      iniPath: path.join(rootDir, 'php', `php-imported-${version}-${suffix}.ini`),
+      iniPath: path.join(targetDir, 'php.ini'),
       phpDir: targetDir,
       source: 'imported',
       version,
@@ -1219,8 +1219,7 @@ async function openPhpTerminal(rootDir) {
 function getPhpIni(rootDir) {
   const config = configStore.readConfig(rootDir);
   const version = config.php.versions.find((item) => item.id === config.php.activeVersionId);
-  const fallback = path.join(rootDir, 'php', 'php.ini');
-  const iniPath = version?.iniPath || fallback;
+  const iniPath = configStore.phpIniTarget(version || {}, rootDir);
   return {
     path: iniPath,
     content: fs.existsSync(iniPath) ? fs.readFileSync(iniPath, 'utf8') : ''
@@ -1230,7 +1229,7 @@ function getPhpIni(rootDir) {
 function savePhpIni(rootDir, content, targetPath) {
   const config = configStore.readConfig(rootDir);
   const version = config.php.versions.find((item) => item.id === config.php.activeVersionId);
-  const iniPath = targetPath || version?.iniPath || path.join(rootDir, 'php', 'php.ini');
+  const iniPath = targetPath || configStore.phpIniTarget(version || {}, rootDir);
   configStore.ensureDir(path.dirname(iniPath));
   fs.writeFileSync(iniPath, content, 'utf8');
   return { path: iniPath };
@@ -1283,7 +1282,7 @@ function activePhpVersion(rootDir) {
 }
 
 function activePhpIniPath(rootDir, version) {
-  const iniPath = version.iniPath || path.join(rootDir, 'php', 'php.ini');
+  const iniPath = configStore.phpIniTarget(version, rootDir);
   configStore.ensureDir(path.dirname(iniPath));
   if (!fs.existsSync(iniPath)) fs.writeFileSync(iniPath, '; php.ini\n', 'utf8');
   return iniPath;

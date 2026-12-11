@@ -95,7 +95,6 @@ function runtimeInfo(rootDir) {
         name: 'PHP 8.3.37（内置）',
         phpPath: bundledExecutable(rootDir, 'php', ['php', '8.3', 'php.exe']),
         phpCgiPath: bundledExecutable(rootDir, 'php-cgi', ['php', '8.3', 'php-cgi.exe']),
-        iniPathTemplate: 'php-8.3.ini',
         version: '8.3.37'
       },
       {
@@ -103,7 +102,6 @@ function runtimeInfo(rootDir) {
         name: 'PHP 8.4.28（内置）',
         phpPath: bundledExecutable(rootDir, 'php', ['php', '8.4', 'php.exe']),
         phpCgiPath: bundledExecutable(rootDir, 'php-cgi', ['php', '8.4', 'php-cgi.exe']),
-        iniPathTemplate: 'php-8.4.ini',
         version: '8.4.28'
       },
       {
@@ -111,7 +109,6 @@ function runtimeInfo(rootDir) {
         name: 'PHP 8.5.13（内置）',
         phpPath: bundledExecutable(rootDir, 'php', ['php', '8.5', 'php.exe']),
         phpCgiPath: bundledExecutable(rootDir, 'php-cgi', ['php', '8.5', 'php-cgi.exe']),
-        iniPathTemplate: 'php-8.5.ini',
         version: '8.5.13'
       }
     ],
@@ -273,6 +270,14 @@ async function ensureLocalRuntime(rootDir, onProgress = () => {}) {
       installedAt: new Date().toISOString()
     }, null, 2), 'utf8');
 
+    // 用户生成/编辑的内置版本 php.ini 位于 runtime/php/<版本>/php.ini；
+    // 更新 runtime 时保留，避免升级内置环境后丢失自定义配置。
+    for (const version of runtimeInfo(rootDir).php) {
+      const rel = path.join('php', String(version.id).replace('php-', ''), 'php.ini');
+      const oldIni = path.join(target, rel);
+      if (fs.existsSync(oldIni)) fs.copyFileSync(oldIni, path.join(staging, rel));
+    }
+
     onProgress({ phase: 'replace', percent: 99, message: '正在切换内置环境目录' });
     // 导入的 PHP 与内置版本同在 runtime/php 下；整体替换 runtime 前先挪出来，
     // 替换成功后再放回，避免更新内置环境时误删用户导入的版本。
@@ -363,6 +368,7 @@ function remapConfigRuntimePaths(config, rootDir) {
     if (version.phpDir) continue;
     apply(version, 'phpPath');
     apply(version, 'phpCgiPath');
+    apply(version, 'iniPath');
   }
   return changed;
 }
@@ -394,7 +400,7 @@ function defaultConfig(rootDir) {
         id: item.id,
         name: item.name,
         phpPath: item.phpPath,
-        iniPath: path.join(rootDir, 'php', item.iniPathTemplate)
+        iniPath: phpIniTarget(item, rootDir)
       }))
     },
     redis: {
@@ -574,11 +580,62 @@ function ensureRedisExtensionLine(content) {
   return lines.join(newline);
 }
 
-function preparePhpIni(version, rootDir) {
+// PHP 版本所在目录：导入版本以 phpDir 为准；内置版本按 id 对应 runtime/php/<版本>。
+// 配置里若仍记录 EXE 内置 runtime 的路径，统一映射到工作目录副本，避免把 ini 写进只读缓存。
+function phpDirForVersion(version, rootDir) {
   const runtime = runtimeInfo(rootDir);
+  if (version?.phpDir) return version.phpDir;
+  if (version?.phpPath) {
+    const dir = path.dirname(version.phpPath);
+    if (isInside(bundledRuntimeRoot(), dir)) {
+      return path.join(runtime.root, 'php', String(version.id || '').replace('php-', ''));
+    }
+    return dir;
+  }
+  return path.join(runtime.root, 'php', String(version.id || '').replace('php-', ''));
+}
+
+// 生成的 ini 放在版本目录内；用户手动指定的非旧生成目录路径保持原样。
+function phpIniTarget(version, rootDir) {
+  const configured = String(version?.iniPath || '').trim();
+  if (configured) {
+    const legacyDir = path.resolve(path.join(rootDir, 'php'));
+    if (path.dirname(path.resolve(configured)) !== legacyDir) return configured;
+  }
+  return path.join(phpDirForVersion(version, rootDir), 'php.ini');
+}
+
+// 老版本把 ini 集中放在 rootDir/php/*.ini，迁移到对应版本目录并保留用户修改。
+function migratePhpIniLocations(rootDir) {
+  const stored = readStoredConfig(rootDir);
+  const versions = stored?.php?.versions;
+  if (!Array.isArray(versions)) return false;
+  const legacyDir = path.resolve(path.join(rootDir, 'php'));
+  let changed = false;
+  for (const version of versions) {
+    const current = String(version.iniPath || '').trim();
+    if (!current || !/\.ini$/i.test(current)) continue;
+    const resolved = path.resolve(current);
+    if (path.dirname(resolved) !== legacyDir) continue;
+    const target = path.join(phpDirForVersion(version, rootDir), 'php.ini');
+    if (path.resolve(target) === resolved) continue;
+    ensureDir(path.dirname(target));
+    if (!fs.existsSync(target) && fs.existsSync(resolved)) {
+      fs.copyFileSync(resolved, target);
+      fs.rmSync(resolved, { force: true });
+    }
+    version.iniPath = target;
+    changed = true;
+  }
+  // 直接写原始配置：ensureStructure() 不能调用 writeConfig()，否则会递归。
+  if (changed) fs.writeFileSync(configPath(rootDir), JSON.stringify(stored, null, 2), 'utf8');
+  return changed;
+}
+
+function preparePhpIni(version, rootDir) {
   // 内置版本靠 id 推导目录；导入版本也在 runtime/php 下，但路径以配置中的 phpDir 为准。
-  const phpDir = version.phpDir || path.join(runtime.root, 'php', version.id.replace('php-', ''));
-  const target = version.iniPath || path.join(rootDir, 'php', version.iniPathTemplate || `${version.id}.ini`);
+  const phpDir = phpDirForVersion(version, rootDir);
+  const target = phpIniTarget(version, rootDir);
   const extDir = path.join(phpDir, 'ext');
   const hasRedisDll = fs.existsSync(path.join(extDir, 'php_redis.dll'));
   const tempPath = toUnixPath(path.join(rootDir, 'php', 'temp'));
@@ -640,11 +697,12 @@ function preparePhpIni(version, rootDir) {
 
 // runtime 目录整体搬迁后，刷新已有 php.ini 中指向旧位置的路径。
 function refreshPhpIniPaths(rootDir) {
-  const runtime = runtimeInfo(rootDir);
-  runtime.php.forEach((version) => {
-    const iniPath = path.join(rootDir, 'php', version.iniPathTemplate);
+  const stored = readStoredConfig(rootDir);
+  const versions = stored?.php?.versions || runtimeInfo(rootDir).php;
+  versions.forEach((version) => {
+    const iniPath = phpIniTarget(version, rootDir);
     if (!fs.existsSync(iniPath)) return;
-    const phpDir = path.join(runtime.root, 'php', version.id.replace('php-', ''));
+    const phpDir = phpDirForVersion(version, rootDir);
     const raw = fs.readFileSync(iniPath, 'utf8');
     const newline = raw.includes('\r\n') ? '\r\n' : '\n';
     let content = raw.replace(/\r\n/g, '\n');
@@ -740,8 +798,9 @@ function ensureStructure(rootDir) {
   ];
   dirs.forEach(ensureDir);
 
-  // 先迁移旧位置导入的 PHP，再按其新 phpDir 修复 ini。
+  // 先迁移旧位置导入的 PHP 与旧版集中存放的 ini，再按版本目录生成/修复 ini。
   migrateImportedPhpVersions(rootDir);
+  migratePhpIniLocations(rootDir);
   migrateDefaultPhpVersion(rootDir);
   const runtime = runtimeInfo(rootDir);
   runtime.php.forEach((version) => preparePhpIni(version, rootDir));
@@ -832,6 +891,9 @@ module.exports = {
   updateConfig,
   preparePhpIni,
   refreshPhpIniPaths,
+  phpDirForVersion,
+  phpIniTarget,
+  migratePhpIniLocations,
   writeNginxConf,
   writeRedisConf,
   readSites,
