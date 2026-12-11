@@ -607,6 +607,49 @@ ipcMain.handle('mysql:import', async (event, payload = {}) =>
 ipcMain.handle('mysql:export', async (event, payload = {}) =>
   services.exportSql(requireRoot(), payload.outputPath, payload.database, payload.config)
 );
+ipcMain.handle('mysql:backup', async (event, payload = {}) =>
+  services.backupDatabase(requireRoot(), payload.database, payload.config)
+);
+
+// MySQL 树右键菜单：动作回传给渲染进程处理，主进程只负责弹出原生菜单。
+ipcMain.handle('mysql:contextMenu', async (event, payload = {}) => {
+  if (!mainWindow) return;
+  const isTable = payload.type === 'table';
+  const items = isTable
+    ? [
+        { label: '查看数据', action: 'viewData' },
+        { label: '重命名', action: 'rename' },
+        { separator: true },
+        { label: '复制表结构', action: 'copyStructure' },
+        { label: '复制表结构和数据', action: 'copyData' },
+        { separator: true },
+        { label: '清空表', action: 'truncate' },
+        { label: '删除表', action: 'dropTable' }
+      ]
+    : [
+        { label: '导入数据', action: 'import' },
+        { label: '导出数据', action: 'export' },
+        { label: '备份', action: 'backup' },
+        { separator: true },
+        { label: '删除', action: 'dropDatabase' }
+      ];
+  const template = items.map((item) => {
+    if (item.separator) return { type: 'separator' };
+    return {
+      label: item.label,
+      click: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('mysql:contextAction', {
+            action: item.action,
+            database: payload.database,
+            table: payload.table
+          });
+        }
+      }
+    };
+  });
+  Menu.buildFromTemplate(template).popup({ window: mainWindow });
+});
 
 /* ------------------------------ PHP 管理 ------------------------------ */
 

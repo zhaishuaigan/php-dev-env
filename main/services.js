@@ -289,6 +289,16 @@ async function exportSql(rootDir, outputPath, database, patch) {
   return { outputPath: target, size: Buffer.byteLength(stdout, 'utf8') };
 }
 
+// 一键备份：按时间戳写到工作目录的 mysql/backups，避免覆盖历史备份。
+async function backupDatabase(rootDir, database, patch) {
+  if (!database) throw new Error('请选择要备份的数据库');
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, '0');
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const target = path.join(rootDir, 'mysql', 'backups', `${safeFileName(database)}-${stamp}.sql`);
+  return exportSql(rootDir, target, database, patch);
+}
+
 /* ------------------------------ Redis ------------------------------ */
 
 // 探测本机端口是否可绑定。Windows 的 Hyper-V/WSL2 会保留一段动态端口，
@@ -1712,6 +1722,7 @@ module.exports = {
   describeTable,
   importSql,
   exportSql,
+  backupDatabase,
   redisCommand,
   redisKeys,
   redisKeyDetail,

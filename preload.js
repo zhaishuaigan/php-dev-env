@@ -22,5 +22,8 @@ contextBridge.exposeInMainWorld('stackdesk', {
   },
   onShutdown: (callback) => {
     ipcRenderer.on('app:shutdown', (event, payload) => callback(payload));
+  },
+  onMysqlContextAction: (callback) => {
+    ipcRenderer.on('mysql:contextAction', (event, payload) => callback(payload));
   }
 });

@@ -340,6 +340,7 @@ async function init() {
     bindWindowEvents();
     bindRuntimeProgress();
     bindShutdown();
+    bindMysqlContextEvents();
     if (state.bootstrap.initialized) {
       await enterApp(state.bootstrap.bootResult);
     } else {
@@ -920,6 +921,13 @@ async function openVhostModal(site) {
 
 /* ------------------------------ MySQL ------------------------------ */
 
+// 主进程原生右键菜单点击后，把动作回传到这里统一执行。
+function bindMysqlContextEvents() {
+  window.stackdesk.onMysqlContextAction?.((payload = {}) => {
+    void handleMysqlContextAction(payload).catch((error) => toast(error.message || String(error), 'error'));
+  });
+}
+
 function bindMysqlEvents() {
   $('#mysql-save-config').addEventListener('click', async () => {
     try {
@@ -951,6 +959,17 @@ function bindMysqlEvents() {
     }
     const dbButton = event.target.closest('button[data-db]');
     if (dbButton) await toggleDatabase(dbButton.dataset.db);
+  });
+
+  $('#mysql-tree').addEventListener('contextmenu', (event) => {
+    const tableButton = event.target.closest('button[data-table]');
+    const dbButton = event.target.closest('button[data-db]');
+    if (!tableButton && !dbButton) return;
+    event.preventDefault();
+    void call('mysql:contextMenu', tableButton
+      ? { type: 'table', database: tableButton.dataset.db, table: tableButton.dataset.table }
+      : { type: 'database', database: dbButton.dataset.db }
+    ).catch((error) => toast(error.message, 'error'));
   });
 
   $('#mysql-results-info').addEventListener('click', async (event) => {
@@ -1582,14 +1601,30 @@ async function refreshCurrentResult() {
   await reloadCurrentResult();
 }
 
-async function runDdl(sql, successMessage) {
+async function runDdl(sql, successMessage, database = state.mysql.selectedDb) {
   await call('mysql:execute', {
     sql,
-    database: state.mysql.selectedDb,
+    database,
     config: readMysqlConfig()
   });
   toast(successMessage);
   await loadMysqlMetadata();
+}
+
+function assertSqlIdentifier(value, label) {
+  const name = String(value ?? '').trim();
+  if (!/^[A-Za-z0-9_$]+$/.test(name)) {
+    throw new Error(`${label}只能包含字母、数字、下划线和美元符号`);
+  }
+  return name;
+}
+
+function clearCurrentResult() {
+  state.mysql.result = null;
+  $('#sql-editor').value = '';
+  $('#sql-result').innerHTML = '';
+  $('#sql-pagination').innerHTML = '';
+  $('#sql-summary').textContent = '';
 }
 
 function openCreateDatabaseModal() {
@@ -1782,36 +1817,167 @@ async function handleTableAction(action) {
   const table = state.mysql.selectedTable;
   const database = state.mysql.selectedDb;
   if (!table || !database) return toast('请先选择数据表', 'error');
-  if (action === 'data') {
-    await showTableData(database, table);
-    return;
+  if (action === 'data') return showTableData(database, table);
+  if (action === 'structure') return showTableStructure(database, table);
+  if (action === 'rename') return renameTable(database, table);
+  if (action === 'truncate') return truncateTable(database, table);
+  if (action === 'drop') return dropTable(database, table);
+}
+
+// 右键菜单动作统一入口：database/table 由菜单携带，不依赖当前选中状态。
+async function handleMysqlContextAction({ action, database, table } = {}) {
+  if (!database) throw new Error('缺少数据库名称');
+  switch (action) {
+    case 'import': return importDatabaseData(database);
+    case 'export': return exportDatabaseData(database);
+    case 'backup': return backupDatabaseData(database);
+    case 'dropDatabase': return dropDatabase(database);
+    case 'viewData':
+      state.mysql.selectedDb = database;
+      state.mysql.expandedDbs[database] = true;
+      renderMysqlTree();
+      renderCurrentDb();
+      return selectTable(table, database);
+    case 'rename': return renameTable(database, table);
+    case 'copyStructure': return copyTable(database, table, false);
+    case 'copyData': return copyTable(database, table, true);
+    case 'truncate': return truncateTable(database, table);
+    case 'dropTable': return dropTable(database, table);
+    default: return undefined;
   }
-  if (action === 'structure') {
-    await showTableStructure(database, table);
-    return;
-  }
-  if (action === 'rename') {
-    await showModal({
-      title: '重命名数据表',
-      body: field('name', '新表名', table),
-      onConfirm: async (form) => {
-        const next = formValue(form, 'name');
-        if (!/^[A-Za-z0-9_]+$/.test(next)) throw new Error('表名只能包含字母、数字和下划线');
-        await runDdl(`RENAME TABLE \`${table}\` TO \`${next}\``, '数据表已重命名');
-        state.mysql.selectedTable = next;
-        return true;
-      }
-    });
-  } else if (action === 'truncate') {
-    const yes = await confirmAction('清空数据表', `确定清空 ${table} 的全部数据吗？此操作不可撤销。`, '清空');
-    if (!yes) return;
-    await runDdl(`TRUNCATE TABLE \`${table}\``, '数据表已清空');
-  } else if (action === 'drop') {
-    const yes = await confirmAction('删除数据表', `确定删除 ${table} 吗？此操作不可撤销。`, '删除');
-    if (!yes) return;
+}
+
+async function importDatabaseData(database) {
+  const file = await call('app:selectFile');
+  if (!file) return;
+  const result = await call('mysql:import', {
+    filePath: file,
+    database,
+    config: readMysqlConfig()
+  });
+  toast(`导入完成：${database}（${(result.size / 1024).toFixed(1)} KB）`);
+  state.mysql.selectedDb = database;
+  state.mysql.expandedDbs[database] = true;
+  await loadTables(database);
+  renderMysqlTree();
+  renderCurrentDb();
+}
+
+async function exportDatabaseData(database) {
+  const file = await call('app:saveFile', { defaultPath: `${database}.sql` });
+  if (!file) return;
+  const result = await call('mysql:export', {
+    outputPath: file,
+    database,
+    config: readMysqlConfig()
+  });
+  toast(`导出完成：${result.outputPath}`);
+}
+
+async function backupDatabaseData(database) {
+  const result = await call('mysql:backup', {
+    database,
+    config: readMysqlConfig()
+  });
+  toast(`备份完成：${result.outputPath}（${(result.size / 1024).toFixed(1)} KB）`);
+}
+
+async function dropDatabase(database) {
+  assertSqlIdentifier(database, '数据库名');
+  const yes = await confirmAction(
+    '删除数据库',
+    `确定删除数据库 ${database} 吗？其中所有数据表都会被删除，此操作不可撤销。`,
+    '删除'
+  );
+  if (!yes) return;
+  delete state.mysql.tablesByDb[database];
+  delete state.mysql.expandedDbs[database];
+  if (state.mysql.selectedDb === database) {
+    state.mysql.selectedDb = '';
     state.mysql.selectedTable = '';
-    await runDdl(`DROP TABLE \`${table}\``, '数据表已删除');
+    clearCurrentResult();
   }
+  await runDdl(`DROP DATABASE \`${database}\``, '数据库已删除', '');
+}
+
+async function renameTable(database, table) {
+  assertSqlIdentifier(database, '数据库名');
+  assertSqlIdentifier(table, '表名');
+  await showModal({
+    title: '重命名数据表',
+    body: field('name', '新表名', table),
+    onConfirm: async (form) => {
+      const next = assertSqlIdentifier(formValue(form, 'name'), '表名');
+      if (next === table) return true;
+      if ((state.mysql.tablesByDb[database] || []).includes(next)) throw new Error('目标表名已存在');
+      const wasSelected = state.mysql.selectedDb === database && state.mysql.selectedTable === table;
+      await runDdl(`RENAME TABLE \`${database}\`.\`${table}\` TO \`${database}\`.\`${next}\``, '数据表已重命名', '');
+      if (wasSelected) state.mysql.selectedTable = next;
+      await loadTables(database);
+      if (wasSelected) {
+        // 当前结果若来自被重命名的表，重新查询新表名，避免后续翻页仍用旧 SQL。
+        if (state.mysql.result?.table === table) await showTableData(database, next);
+        else renderTableInfo();
+      }
+      return true;
+    }
+  });
+}
+
+async function copyTable(database, source, withData) {
+  assertSqlIdentifier(database, '数据库名');
+  assertSqlIdentifier(source, '表名');
+  await showModal({
+    title: withData ? '复制表结构和数据' : '复制表结构',
+    body: field('name', '新表名', `${source}_copy`),
+    onConfirm: async (form) => {
+      const next = assertSqlIdentifier(formValue(form, 'name'), '表名');
+      if (next === source) throw new Error('新表名不能与源表相同');
+      if ((state.mysql.tablesByDb[database] || []).includes(next)) throw new Error('目标表名已存在');
+      const qualifiedSource = `\`${database}\`.\`${source}\``;
+      const qualifiedNext = `\`${database}\`.\`${next}\``;
+      const sql = `CREATE TABLE ${qualifiedNext} LIKE ${qualifiedSource}`
+        + (withData ? `; INSERT INTO ${qualifiedNext} SELECT * FROM ${qualifiedSource}` : '');
+      await call('mysql:execute', { sql, database: '', config: readMysqlConfig() });
+      toast(withData ? '表结构和数据已复制' : '表结构已复制');
+      await loadMysqlMetadata();
+      await loadTables(database);
+      return true;
+    }
+  });
+}
+
+async function truncateTable(database, table) {
+  assertSqlIdentifier(database, '数据库名');
+  assertSqlIdentifier(table, '表名');
+  const yes = await confirmAction(
+    '清空数据表',
+    `确定清空 ${database}.${table} 的全部数据吗？此操作不可撤销。`,
+    '清空'
+  );
+  if (!yes) return;
+  await runDdl(`TRUNCATE TABLE \`${database}\`.\`${table}\``, '数据表已清空', '');
+  if (state.mysql.result?.database === database && state.mysql.result?.table === table) {
+    await refreshCurrentResult();
+  }
+}
+
+async function dropTable(database, table) {
+  assertSqlIdentifier(database, '数据库名');
+  assertSqlIdentifier(table, '表名');
+  const yes = await confirmAction(
+    '删除数据表',
+    `确定删除 ${database}.${table} 吗？此操作不可撤销。`,
+    '删除'
+  );
+  if (!yes) return;
+  if (state.mysql.selectedDb === database && state.mysql.selectedTable === table) {
+    state.mysql.selectedTable = '';
+    clearCurrentResult();
+    renderTableInfo();
+  }
+  await runDdl(`DROP TABLE \`${database}\`.\`${table}\``, '数据表已删除', '');
+  await loadTables(database);
 }
 
 /* ------------------------------ PHP ------------------------------ */
