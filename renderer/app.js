@@ -227,7 +227,6 @@ function showModal({ title, body, submitText = '保存', wide = false, onConfirm
       </div>
     `;
 
-    const backdrop = $('.modal-backdrop', root);
     const form = $('.modal-form', root);
     const submit = $('.submit-btn', root);
     let done = false;
@@ -241,9 +240,7 @@ function showModal({ title, body, submitText = '保存', wide = false, onConfirm
 
     $('.modal-close', root).addEventListener('click', () => close(false));
     $('.cancel-btn', root).addEventListener('click', () => close(false));
-    backdrop.addEventListener('click', (event) => {
-      if (event.target === backdrop) close(false);
-    });
+    // 点击遮罩不关闭弹窗，避免误触丢失未提交内容；只能通过右上角 × 或取消按钮关闭。
 
     // 弹窗中带 data-pick-dir 的按钮：调用系统目录选择框并回填到同名输入框。
     form.addEventListener('click', async (event) => {
