@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const net = require('net');
 const { spawn } = require('child_process');
 const configStore = require('./config');
@@ -616,6 +617,99 @@ function deleteSite(rootDir, id) {
   removeSiteVhost(rootDir, config, site);
   configStore.writeSites(rootDir, sites.filter((item) => item.id !== id));
   return { id };
+}
+
+/* ------------------------------ hosts 文件 ------------------------------ */
+
+function hostsFilePath() {
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  return path.join(systemRoot, 'System32', 'drivers', 'etc', 'hosts');
+}
+
+function readHostsFile(filePath = hostsFilePath()) {
+  if (!fs.existsSync(filePath)) throw new Error(`找不到 hosts 文件：${filePath}`);
+  return { path: filePath, content: fs.readFileSync(filePath, 'utf8') };
+}
+
+function isHostsPermissionError(error) {
+  return ['EACCES', 'EPERM', 'EBUSY'].includes(error?.code);
+}
+
+// 直接写入失败（普通权限）时，把目标内容落到临时文件，再请求管理员提权复制。
+// 用户取消 UAC 时 runText 会抛错，界面提示重新操作。
+async function writeHostsFile(content, filePath = hostsFilePath()) {
+  const text = String(content ?? '');
+  try {
+    fs.writeFileSync(filePath, text, 'utf8');
+    return { path: filePath, elevated: false };
+  } catch (error) {
+    if (!isHostsPermissionError(error)) throw error;
+  }
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'phpide-hosts-'));
+  const tempFile = path.join(tempDir, 'hosts.new');
+  const scriptFile = path.join(tempDir, 'write-hosts.ps1');
+  const quote = (value) => `'${String(value).replace(/'/g, "''")}'`;
+  try {
+    fs.writeFileSync(tempFile, text, 'utf8');
+    fs.writeFileSync(scriptFile, [
+      "$ErrorActionPreference = 'Stop'",
+      `Copy-Item -LiteralPath ${quote(tempFile)} -Destination ${quote(filePath)} -Force`
+    ].join('\r\n'), 'utf8');
+    await runText('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      `Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',${quote(scriptFile)} -Verb RunAs -Wait`
+    ], { timeout: 120000, cwd: tempDir });
+    if (!fs.readFileSync(tempFile).equals(fs.readFileSync(filePath))) {
+      throw new Error('hosts 文件内容校验失败');
+    }
+    return { path: filePath, elevated: true };
+  } catch (error) {
+    if (error.message === 'hosts 文件内容校验失败') throw error;
+    throw new Error(`写入 hosts 需要管理员权限，操作已取消或失败：${error.message}`);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+// 把域名指向 127.0.0.1：已有同 IP 映射则不动；映射到其它 IP 则改写该行；否则追加一行。
+async function addHostsDomain(domain, ip = '127.0.0.1', filePath = hostsFilePath()) {
+  const name = String(domain || '').trim().toLowerCase();
+  if (!/^[a-z0-9_.-]+$/.test(name) || name.startsWith('.') || name.endsWith('.')) {
+    throw new Error('域名不合法');
+  }
+  const address = String(ip || '127.0.0.1').trim();
+  const { content } = readHostsFile(filePath);
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const hostTokens = (line) => {
+    const trimmed = String(line).trim();
+    if (!trimmed || trimmed.startsWith('#')) return null;
+    const parts = trimmed.split(/\s+/);
+    return parts.length >= 2 ? parts : null;
+  };
+  const alreadyMapped = lines.some((line) => {
+    const parts = hostTokens(line);
+    return Boolean(parts) && parts[0] === address
+      && parts.slice(1).some((host) => host.toLowerCase() === name);
+  });
+  if (alreadyMapped) return { path: filePath, changed: false };
+
+  let changed = false;
+  const updated = lines.map((line) => {
+    const parts = hostTokens(line);
+    if (!parts || !parts.slice(1).some((host) => host.toLowerCase() === name)) return line;
+    parts[0] = address;
+    changed = true;
+    return parts.join(' ');
+  });
+  let text = updated.join(eol);
+  if (!changed) {
+    if (text && !text.endsWith(eol)) text += eol;
+    text += `${address} ${name}${eol}`;
+  }
+  await writeHostsFile(text, filePath);
+  return { path: filePath, changed: true };
 }
 
 /* ------------------------------ 初始化默认探针站点 ------------------------------ */
@@ -1735,6 +1829,9 @@ module.exports = {
   toggleSite,
   regenerateVhosts,
   ensureDefaultSite,
+  readHostsFile,
+  writeHostsFile,
+  addHostsDomain,
   nginxAction,
   reloadNginxIfRunning,
   PHP_DOWNLOAD_URL,

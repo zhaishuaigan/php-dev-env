@@ -576,6 +576,14 @@ ipcMain.handle('site:vhost', async (event, payload) => {
 });
 ipcMain.handle('nginx:action', async (event, payload) => services.nginxAction(requireRoot(), payload.action));
 
+/* ------------------------------ hosts 文件 ------------------------------ */
+
+ipcMain.handle('hosts:read', async () => services.readHostsFile());
+ipcMain.handle('hosts:write', async (event, payload = {}) => services.writeHostsFile(payload.content));
+ipcMain.handle('hosts:addDomain', async (event, payload = {}) =>
+  services.addHostsDomain(payload.domain, payload.ip)
+);
+
 /* ------------------------------ MySQL 管理 ------------------------------ */
 
 ipcMain.handle('mysql:listDatabases', async (event, payload = {}) =>

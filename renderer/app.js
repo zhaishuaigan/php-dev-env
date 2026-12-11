@@ -753,6 +753,8 @@ function bindSiteEvents() {
     }
   });
 
+  $('#hosts-manage').addEventListener('click', () => openHostsModal());
+
   $('#nginx-test').addEventListener('click', async () => {
     try {
       const result = await call('nginx:action', { action: 'test' });
@@ -823,12 +825,43 @@ function frameworkOptions(selected) {
   ).join('');
 }
 
+async function openHostsModal() {
+  let result;
+  try {
+    result = await call('hosts:read');
+  } catch (error) {
+    return toast(error.message, 'error');
+  }
+  await showModal({
+    title: 'hosts 文件管理',
+    body: `
+      <label class="field">
+        <span>系统 hosts 文件：${esc(result.path)}</span>
+        <textarea name="hosts" class="code-editor" spellcheck="false">${esc(result.content)}</textarea>
+      </label>
+      <div class="hint">保存时若无权限，系统会弹出管理员授权提示，请点击「是」以写入；取消则不会修改。</div>
+    `,
+    wide: true,
+    submitText: '保存 hosts',
+    onConfirm: async (form) => {
+      const saved = await call('hosts:write', { content: form.elements.hosts.value });
+      toast(saved.elevated ? 'hosts 已保存（已请求管理员权限）' : 'hosts 已保存');
+      return true;
+    }
+  });
+}
+
 function openSiteModal(site = null) {
   const editing = Boolean(site);
   const body = `
     <div class="form-grid one">
       ${field('name', '站点名称', site?.name || '', 'text', 'placeholder="例如 my-blog"')}
       ${field('domain', '域名', site?.domain || 'localhost')}
+      ${editing ? '' : `
+        <label class="checkbox-field">
+          <input type="checkbox" name="writeHosts" /> 写入 hosts（域名指向 127.0.0.1）
+        </label>
+      `}
       ${field('port', '监听端口', site?.port || 80, 'number', 'min="1" max="65535"')}
       <label class="field">
         <span>网站根目录</span>
@@ -888,7 +921,16 @@ function openSiteModal(site = null) {
       const result = editing
         ? await call('site:update', { id: site.id, input })
         : await call('site:add', input);
-      toast(editing ? '站点已更新' : '站点已创建');
+      let message = editing ? '站点已更新' : '站点已创建';
+      if (!editing && form.elements.writeHosts?.checked) {
+        try {
+          const hosts = await call('hosts:addDomain', { domain: input.domain });
+          message += hosts.changed ? '，域名已写入 hosts' : '，hosts 中已存在该域名';
+        } catch (error) {
+          toast(`站点已创建，但写入 hosts 失败：${error.message}`, 'error');
+        }
+      }
+      toast(message);
       notifyNginxReload(result.reload);
       await loadSites();
       return true;

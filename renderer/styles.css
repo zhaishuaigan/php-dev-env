@@ -764,6 +764,23 @@ th.sortable:active {
   font-size: 12px;
 }
 
+.checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: -2px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.checkbox-field input {
+  width: auto;
+  height: auto;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .field-with-button {
   display: flex;
   align-items: stretch;
